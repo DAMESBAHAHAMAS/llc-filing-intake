@@ -19,6 +19,7 @@
 import { EIN_CARRYING_CODES } from "./onboarding.js";
 import {
   buildSs4Answers,
+  clientAnswersConflictWith9a,
   evaluateSs4Gates,
   validateClientAnswers,
   type IdCheckFailure,
@@ -128,6 +129,7 @@ function appendHistory(history: Ss4HistoryEntry[] | null, prev: Ss4Status | null
 
 export type AssembleResult =
   | { outcome: "no_section"; reason: "order_not_found" | "no_ein_service" | "not_held_or_paid" }
+  | { outcome: "withdrawn"; reason: "no_ein_service" | "not_held_or_paid"; changed: boolean }
   | { outcome: "signed_unchanged" }
   | { outcome: "assembled"; status: Exclude<Ss4Status, "signed">; changed: boolean; blockers: string[]; answers: Ss4Answer[] }
   | { outcome: "conflict" };
@@ -144,9 +146,26 @@ export async function assembleSs4Section(
   const now = opts.now ?? new Date();
   const order = await loadOrder(db, orderId);
   if (!order) return { outcome: "no_section", reason: "order_not_found" };
-  if (!orderCarriesEin(order.line_items)) return { outcome: "no_section", reason: "no_ein_service" };
-  if (!MONEY_TAKEN.includes(order.payment_status)) return { outcome: "no_section", reason: "not_held_or_paid" };
   if (order.ss4_status === "signed") return { outcome: "signed_unchanged" };
+  const lost = !orderCarriesEin(order.line_items) ? "no_ein_service" : !MONEY_TAKEN.includes(order.payment_status) ? "not_held_or_paid" : null;
+  if (lost && !order.ss4_status) return { outcome: "no_section", reason: lost };
+  if (lost) {
+    // The section exists but the money no longer does (hold released, refund,
+    // failure): it can never be signed in this state, so it goes back to
+    // collecting with the reason, and the history records when.
+    const blocker =
+      lost === "not_held_or_paid"
+        ? `The order's payment is no longer held or collected (it is ${order.payment_status}).`
+        : "The order no longer carries the EIN service.";
+    const history = appendHistory(order.ss4_status_history, order.ss4_status, "collecting", now);
+    const res = await db.query(
+      `UPDATE orders SET ss4_status = 'collecting', ss4_blockers = $2::jsonb, ss4_status_history = $3::jsonb, ss4_assembled_at = $4
+        WHERE order_id = $1 AND COALESCE(ss4_status, '') = $5 AND COALESCE(ss4_status, '') <> 'signed'`,
+      [orderId, JSON.stringify([blocker]), JSON.stringify(history), now.toISOString(), order.ss4_status],
+    );
+    if ((res.rowCount ?? 0) === 0) return { outcome: "conflict" };
+    return { outcome: "withdrawn", reason: lost, changed: order.ss4_status !== "collecting" };
+  }
 
   const sources = await loadSources(db, order.filing_session_id);
   const { answers, missing } = buildSs4Answers(sources, opts.standard ?? ss4StandardAnswers());
@@ -206,11 +225,12 @@ export async function recordIdCheck(
   const line7a = order.ss4_answers?.find((a) => a.key === "line_7a_responsible_party")?.value ?? null;
   if (input.result === "passed" && !line7a) return { ok: false, error: "line 7a is not filled yet, so there is no name to check the IDs against" };
 
-  await db.query(
+  const written = await db.query(
     `UPDATE orders SET ss4_id_check_status = $2, ss4_id_check_failure = $3, ss4_id_check_name = $4, ss4_id_check_by = $5, ss4_id_check_at = $6
-      WHERE order_id = $1`,
+      WHERE order_id = $1 AND COALESCE(ss4_status, '') NOT IN ('', 'signed')`,
     [orderId, input.result, input.result === "failed" ? input.failure : null, line7a, checkedBy, now.toISOString()],
   );
+  if ((written.rowCount ?? 0) === 0) return { ok: false, error: "the SS-4 was signed or removed while recording the ID check; nothing was changed" };
   return { ok: true, assembled: await assembleSs4Section(db, orderId, opts) };
 }
 
@@ -232,6 +252,12 @@ export async function recordClientAnswers(
   const order = await loadOrder(db, orderId);
   if (!order || !order.ss4_status) return { ok: false, errors: ["this order has no SS-4 section"] };
   if (order.ss4_status !== "ready_to_sign") return { ok: false, errors: [`the SS-4 is not ready to sign (it is ${order.ss4_status})`] };
+  if (!MONEY_TAKEN.includes(order.payment_status)) return { ok: false, errors: [`the order's payment is no longer held or collected (it is ${order.payment_status})`] };
+  const conflict = clientAnswersConflictWith9a(
+    checked.values.responsible_party_id_type,
+    order.ss4_answers?.find((a) => a.key === "line_9a_entity_type")?.value ?? null,
+  );
+  if (conflict) return { ok: false, errors: [conflict] };
 
   const v = checked.values;
   const values: Record<string, string> = {
@@ -246,7 +272,7 @@ export async function recordClientAnswers(
 
   const result = await db.query(
     `UPDATE orders SET ss4_answers = $2::jsonb, ss4_status = 'signed', ss4_blockers = '[]'::jsonb, ss4_status_history = $3::jsonb
-      WHERE order_id = $1 AND ss4_status = 'ready_to_sign'`,
+      WHERE order_id = $1 AND ss4_status = 'ready_to_sign' AND payment_status IN ('authorized', 'paid')`,
     [orderId, JSON.stringify(answers), JSON.stringify(history)],
   );
   if ((result.rowCount ?? 0) === 0) return { ok: false, errors: ["the SS-4 changed while signing; try again"] };
@@ -270,16 +296,21 @@ export async function runSs4AssemblyOnce(
   const env = opts.env ?? process.env;
   if (!ss4AssemblyEnabled(env)) return { checked: 0, assembled: 0, statusChanges: 0, conflicts: 0, skipped: "disabled" };
   const { rows } = await db.query(
-    `SELECT order_id, line_items FROM orders
-      WHERE payment_status IN ('authorized', 'paid') AND COALESCE(ss4_status, '') <> 'signed'`,
+    `SELECT order_id, line_items, payment_status, ss4_status FROM orders
+      WHERE COALESCE(ss4_status, '') <> 'signed'
+        AND (payment_status IN ('authorized', 'paid') OR ss4_status IS NOT NULL)`,
   );
-  const candidates = rows.filter((r: { line_items: unknown }) => orderCarriesEin(parseJson(r.line_items)));
+  // New sections: held or paid orders that carry the EIN. Existing unsigned
+  // sections are always revisited, so a released or refunded order is withdrawn.
+  const candidates = rows.filter(
+    (r: { line_items: unknown; ss4_status: string | null }) => r.ss4_status !== null || orderCarriesEin(parseJson(r.line_items)),
+  );
   let assembled = 0;
   let statusChanges = 0;
   let conflicts = 0;
   for (const r of candidates) {
     const res = await assembleSs4Section(db, r.order_id, { now: opts.now, standard: opts.standard ?? ss4StandardAnswers(env) });
-    if (res.outcome === "assembled") {
+    if (res.outcome === "assembled" || res.outcome === "withdrawn") {
       assembled += 1;
       if (res.changed) statusChanges += 1;
     } else if (res.outcome === "conflict") {

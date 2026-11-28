@@ -4,8 +4,10 @@ import {
   SS4_CLIENT_FIELDS,
   buildSs4Answers,
   evaluateSs4Gates,
+  clientAnswersConflictWith9a,
   looksLikeTaxNumber,
   ownerResidency,
+  zipMatchesState,
   validateClientAnswers,
   type Ss4Sources,
 } from "../src/ein/ss4Answers.js";
@@ -102,9 +104,15 @@ describe("buildSs4Answers: the 33 answers", () => {
     expect(value(answers, "line_5b_city_state_zip")).toBe("");
   });
 
-  it("takes a chosen future effective date for line 11", () => {
-    const { answers } = buildSs4Answers(sources({ effective_date_option: "Future", effective_date: "2027-01-01" }, { sunbizFilingDate: null }), STD);
-    expect(value(answers, "line_11_date_started")).toBe("01/01/2027");
+  it("takes a chosen future effective date for line 11, but only once Sunbiz has filed", () => {
+    const filed = buildSs4Answers(sources({ effective_date_option: "Future", effective_date: "2027-01-01" }), STD);
+    expect(value(filed.answers, "line_11_date_started")).toBe("01/01/2027");
+    expect(filed.missing).toEqual([]);
+    for (const option of ["Future", "Backdated", "Immediate"] as const) {
+      const unfiled = buildSs4Answers(sources({ effective_date_option: option, effective_date: "2027-01-01" }, { sunbizFilingDate: null }), STD);
+      expect(value(unfiled.answers, "line_11_date_started")).toBeNull();
+      expect(unfiled.missing).toEqual([expect.stringContaining("Articles have not been filed")]);
+    }
   });
 
   it("fills the twelve standard answers from the config", () => {
@@ -167,7 +175,31 @@ describe("buildSs4Answers: the 33 answers", () => {
   it("does not split a foreign mailing address by guesswork", () => {
     const { answers, missing } = buildSs4Answers(sources({ mailing_address: "12 King St, Toronto, ON, M5H 1A1, Canada" }), STD);
     expect(value(answers, "line_4a_mailing_street")).toBeNull();
-    expect(missing.join()).toContain("foreign mailing address needs a person");
+    expect(missing.join()).toContain("foreign mailing address");
+  });
+
+  it("never reads a foreign province code as a U.S. state (Milano, MI 20121 is not Michigan)", () => {
+    const { answers, missing } = buildSs4Answers(sources({ mailing_address: "Via Roma 1, Milano, MI, 20121" }), STD);
+    expect(value(answers, "line_4a_mailing_street")).toBeNull();
+    expect(value(answers, "line_4b_mailing_city_state_zip")).toBeNull();
+    expect(missing.join()).toContain("ZIP belongs to the state");
+    expect(zipMatchesState("Detroit, MI 48201")).toBe(true);
+    expect(zipMatchesState("Milano, MI 20121")).toBe(false);
+    expect(zipMatchesState("Miami, FL 33131")).toBe(true);
+  });
+
+  it("refuses a U.S.-looking mailing address when the order records a foreign mailing country", () => {
+    const { answers } = buildSs4Answers(sources({ mailing_address: "200 E Las Olas Blvd, Fort Lauderdale, FL, 33301", mailing_country: "Italy" }), STD);
+    expect(value(answers, "line_4a_mailing_street")).toBeNull();
+  });
+
+  it("never stores a phone or address that looks like a tax number", () => {
+    const fake = ["9", "00", "70", "0000"].join("");
+    const phone = buildSs4Answers(sources({}, { sessionPhone: fake }), STD);
+    expect(value(phone.answers, "signer_phone")).toBeNull();
+    const addr = buildSs4Answers(sources({ mailing_address: `Unit ${fake}, 200 E Las Olas Blvd, Fort Lauderdale, FL, 33301` }), STD);
+    expect(value(addr.answers, "line_4a_mailing_street")).toBeNull();
+    expect(JSON.stringify([phone, addr])).not.toContain(fake);
   });
 
   it("never stores a free-text answer that looks like a tax number", () => {
@@ -191,6 +223,13 @@ describe("looksLikeTaxNumber", () => {
     expect(looksLikeTaxNumber(["123", "45", "6789"].join("-"))).toBe(true);
     expect(looksLikeTaxNumber(["123", "45", "6789"].join(" "))).toBe(true);
     expect(looksLikeTaxNumber(["123", "45", "6789"].join(""))).toBe(true);
+    // Layouts a client might type or paste, built at run time so no file holds one.
+    const g = ["123", "45", "6789"];
+    for (const t of [`SSN-${g.join("-")}`, `${g.join("-")}-`, g.join("."), g.join("/"), g.join(" - "), g.join("\u2013"), g.join("\u2014"), g.join("\u00a0"), g.join("-").replace(/\d/g, (d) => String.fromCharCode(0xff10 + Number(d)))]) {
+      expect(looksLikeTaxNumber(t), JSON.stringify(t)).toBe(true);
+    }
+    expect(looksLikeTaxNumber("2026-11-30")).toBe(false);
+    expect(looksLikeTaxNumber("305.555.0142")).toBe(false);
     expect(looksLikeTaxNumber("954-667-8447")).toBe(false);
     expect(looksLikeTaxNumber("(305) 555-0142")).toBe(false);
     expect(looksLikeTaxNumber("Miami, FL 33131-1234")).toBe(false);
@@ -262,6 +301,13 @@ describe("validateClientAnswers: the five fields at signing", () => {
     expect(validateClientAnswers({ ...good, employees_expected: 2, first_wages_date: "2027-01-15" }, now).ok).toBe(true);
     expect(validateClientAnswers({ ...good, employees_expected: -1 }, now).ok).toBe(false);
     expect(validateClientAnswers({ ...good, employees_expected: 1.5 }, now).ok).toBe(false);
+  });
+
+  it("refuses 7b Foreign when line 9a was filled as U.S.-owned", () => {
+    expect(clientAnswersConflictWith9a("Foreign", `Other: ${LINE9A_DOMESTIC_DE}`)).toContain("Line 7b says Foreign");
+    expect(clientAnswersConflictWith9a("Foreign", `Other: ${LINE9A_FOREIGN_OWNED_DE}`)).toBeNull();
+    expect(clientAnswersConflictWith9a("SSN", `Other: ${LINE9A_FOREIGN_OWNED_DE}`)).toBeNull();
+    expect(clientAnswersConflictWith9a("ITIN", `Other: ${LINE9A_DOMESTIC_DE}`)).toBeNull();
   });
 
   it("refuses a signing date in the future", () => {

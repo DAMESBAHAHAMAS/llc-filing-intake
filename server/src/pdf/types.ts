@@ -52,6 +52,8 @@ export interface FilingSessionRecord {
   member_count?: string;
   /** Pre-survey "Where are you based?": florida, us_other_state or international (SS-4 line 9a). Not sent by the website yet. */
   founder_location?: string;
+  /** SS-4 lines 4a-4b: the mailing address's country. Not sent by the website yet (it drops mailingCountry). */
+  mailing_country?: string;
   /** SS-4 line 2, trade name (DBA). Not asked by the interview yet; blank means none. */
   trade_name?: string;
   /** SS-4 line 6, county of the principal business, e.g. "Miami-Dade". Not asked by the interview yet. */

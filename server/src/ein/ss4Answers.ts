@@ -91,11 +91,50 @@ function sameName(a: string, b: string): boolean {
 
 /**
  * True when text holds what looks like a U.S. taxpayer number: nine digits in a
- * row, or 3-2-4 digits with dashes or spaces (an SSN or ITIN layout). Longer
- * digit runs (phone numbers) and ZIP+4 codes do not match.
+ * row, or 3-2-4 digit groups split by dashes, dots, slashes or spaces (an SSN or
+ * ITIN layout), whatever surrounds it (a leading "SSN-" included). Full-width
+ * digits, Unicode dashes and non-breaking spaces are folded first. Phone numbers
+ * (3-3-4), ZIP+4 codes (5-4) and dates do not match.
  */
 export function looksLikeTaxNumber(text: string): boolean {
-  return /(?<![\d-])\d{3}[- ]\d{2}[- ]\d{4}(?![\d-])/.test(text) || /(?<!\d)\d{9}(?!\d)/.test(text);
+  const t = text.normalize("NFKC").replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-");
+  return /(?<!\d)\d{9}(?!\d)/.test(t) || /(?<!\d)\d{3}[\s.\-/]{1,3}\d{2}[\s.\-/]{1,3}\d{4}(?!\d)/.test(t);
+}
+
+/**
+ * First three ZIP digits each state uses (USPS). A "U.S." address whose ZIP does
+ * not belong to its state is treated as not a U.S. address: a foreign province
+ * code that happens to match a state code (Milano, MI 20121) is never read as one.
+ */
+const ZIP3: Record<string, Array<[number, number]>> = {
+  AL: [[350, 369]], AK: [[995, 999]], AZ: [[850, 865]], AR: [[716, 729]], CA: [[900, 961]], CO: [[800, 816]],
+  CT: [[60, 69]], DE: [[197, 199]], DC: [[200, 205], [569, 569]], FL: [[320, 349]], GA: [[300, 319], [398, 399]],
+  HI: [[967, 968]], ID: [[832, 838]], IL: [[600, 629]], IN: [[460, 479]], IA: [[500, 528]], KS: [[660, 679]],
+  KY: [[400, 427]], LA: [[700, 714]], ME: [[39, 49]], MD: [[206, 219]], MA: [[10, 27], [55, 55]], MI: [[480, 499]],
+  MN: [[550, 567]], MS: [[386, 397]], MO: [[630, 658]], MT: [[590, 599]], NE: [[680, 693]], NV: [[889, 898]],
+  NH: [[30, 38]], NJ: [[70, 89]], NM: [[870, 884]], NY: [[5, 5], [63, 63], [100, 149]], NC: [[270, 289]],
+  ND: [[580, 588]], OH: [[430, 459]], OK: [[730, 749]], OR: [[970, 979]], PA: [[150, 196]], RI: [[28, 29]],
+  SC: [[290, 299]], SD: [[570, 577]], TN: [[370, 385]], TX: [[750, 799], [885, 885]], UT: [[840, 847]],
+  VT: [[50, 59]], VA: [[201, 201], [220, 246]], WA: [[980, 994]], WV: [[247, 268]], WI: [[530, 549]], WY: [[820, 831]],
+};
+
+/** True when the "City, ST 12345" line's ZIP belongs to its state. */
+export function zipMatchesState(cityStateZip: string): boolean {
+  const m = /,\s*([A-Z]{2})\s+(\d{5})(?:-\d{4})?$/.exec(cityStateZip);
+  if (!m) return false;
+  const zip3 = Number(m[2].slice(0, 3));
+  return (ZIP3[m[1]] ?? []).some(([lo, hi]) => zip3 >= lo && zip3 <= hi);
+}
+
+/**
+ * A U.S. address split into the form's two lines, or null when it is not one:
+ * a recorded non-U.S. country, an address splitUsAddress cannot read, or a ZIP
+ * that does not belong to the state.
+ */
+function usAddress(address: string, country: string): { street: string; cityStateZip: string } | null {
+  if (country && !US_COUNTRY.test(country)) return null;
+  const split = splitUsAddress(address);
+  return split && zipMatchesState(split.cityStateZip) ? split : null;
 }
 
 const US_COUNTRY = /^(us|usa|u\.s\.|u\.s\.a\.|united states( of america)?)$/i;
@@ -191,23 +230,30 @@ export function buildSs4Answers(src: Ss4Sources, standard: Ss4StandardAnswers): 
   intake("line_2_trade_name", "2", "Trade name of business (DBA)", `${FD}.trade_name (not asked by the interview yet; blank = none)`, tradeName, { blankAllowed: true });
 
   // 3-4. Lines 4a/4b: mailing address. The IRS mails the EIN notice here.
-  const mailing = splitUsAddress(str(fd.mailing_address));
+  const mailingRaw = str(fd.mailing_address);
+  const mailingTaxLike = looksLikeTaxNumber(mailingRaw);
+  const mailing = mailingTaxLike ? null : usAddress(mailingRaw, str(fd.mailing_country));
   intake("line_4a_mailing_street", "4a", "Mailing address (street)", `${FD}.mailing_address`, mailing?.street ?? null);
   intake("line_4b_mailing_city_state_zip", "4b", "Mailing city, state, ZIP (or country)", `${FD}.mailing_address`, mailing?.cityStateZip ?? null);
-  if (!mailing) {
+  if (mailingTaxLike) {
+    missing.push("Lines 4a-4b: the mailing address looks like it holds a tax number, so it was not stored. Ask the client to re-enter it.");
+  } else if (!mailing) {
     missing.push(
-      str(fd.mailing_address)
-        ? "Lines 4a-4b: the mailing address is not a U.S. street, city, state and ZIP. A foreign mailing address needs a person to enter it (city, province, postal code and country)."
+      mailingRaw
+        ? "Lines 4a-4b: the mailing address is not a U.S. street, city, state and ZIP whose ZIP belongs to the state. A foreign mailing address (city, province, postal code and full country name) is not supported by this step yet: the website does not send the mailing country."
         : "Lines 4a-4b: the mailing address is missing from the filing.",
     );
   }
 
   // 5-6. Lines 5a/5b: principal address on the filed Articles, only when different from 4a/4b.
-  const principal = splitUsAddress(str(fd.principal_address));
+  const principalRaw = str(fd.principal_address);
+  const principalTaxLike = looksLikeTaxNumber(principalRaw);
+  const principal = principalTaxLike ? null : usAddress(principalRaw, "");
   const same = !!mailing && !!principal && mailing.street === principal.street && mailing.cityStateZip === principal.cityStateZip;
   intake("line_5a_street", "5a", "Street address, if different from mailing", `${FD}.principal_address`, principal ? (same ? "" : principal.street) : null, { blankAllowed: true });
   intake("line_5b_city_state_zip", "5b", "Street address city, state, ZIP", `${FD}.principal_address`, principal ? (same ? "" : principal.cityStateZip) : null, { blankAllowed: true });
-  if (!principal) missing.push("Lines 5a-5b: the principal address is missing or is not a U.S. street, city, state and ZIP.");
+  if (principalTaxLike) missing.push("Lines 5a-5b: the principal address looks like it holds a tax number, so it was not stored. Ask the client to re-enter it.");
+  else if (!principal) missing.push("Lines 5a-5b: the principal address is missing or is not a U.S. street, city, state and ZIP whose ZIP belongs to the state.");
 
   // 7. Line 6: county and state of the principal business.
   const county = freeText(fd.principal_county, "6");
@@ -242,7 +288,7 @@ export function buildSs4Answers(src: Ss4Sources, standard: Ss4StandardAnswers): 
   intake("line_7a_responsible_party", "7a", "Name of responsible party (the owner)", `${FD}.authorized_persons[0].name (member-managed, single member)`, responsible);
 
   // 9. Line 8a: an LLC. Every order this section exists for is a Florida LLC filing.
-  intake("line_8a_is_llc", "8a", "Is this application for a limited liability company (LLC)?", "orders.product (Florida LLC order)", "Yes");
+  intake("line_8a_is_llc", "8a", "Is this application for a limited liability company (LLC)?", "fixed for this intake: the filing session is a Florida LLC filing (filing_sessions.filing_data)", "Yes");
 
   // 10. Line 8b: number of members.
   intake("line_8b_member_count", "8b", "Number of LLC members", `${FD}.member_count`, memberManagedSingle ? "1" : null);
@@ -260,7 +306,10 @@ export function buildSs4Answers(src: Ss4Sources, standard: Ss4StandardAnswers): 
   // 12. Line 11: date business started = the filing effective date.
   const option = str(fd.effective_date_option);
   const custom = option === "Future" || option === "Backdated";
-  const startIso = custom ? str(fd.effective_date) : str(src.sunbizFilingDate);
+  // Every option waits for Sunbiz: lines 1, 5 and 11 describe the filed Articles,
+  // so nothing counts as filled before the filing date is recorded.
+  const filedOn = str(src.sunbizFilingDate);
+  const startIso = !filedOn ? "" : custom ? str(fd.effective_date) : filedOn;
   const started = startIso ? ss4Date(startIso) : null;
   intake(
     "line_11_date_started",
@@ -270,7 +319,11 @@ export function buildSs4Answers(src: Ss4Sources, standard: Ss4StandardAnswers): 
     started,
   );
   if (!started) {
-    missing.push(custom ? "Line 11: the chosen effective date is missing or not a valid date." : "Line 11: the Sunbiz filing date is not recorded yet (the Articles have not been filed).");
+    missing.push(
+      !filedOn
+        ? "Line 11: the Sunbiz filing date is not recorded yet (the Articles have not been filed)."
+        : "Line 11: the chosen effective date is missing or not a valid date.",
+    );
   }
 
   // 13-14. Lines 16 and 17: what the business does.
@@ -285,9 +338,11 @@ export function buildSs4Answers(src: Ss4Sources, standard: Ss4StandardAnswers): 
   intake("signer_name_title", "Signer block", "Name and title of signer", "line 7a + title \"Member\"", responsible ? `${responsible}, Member` : null);
 
   // 16. Signer phone.
-  const phone = str(src.sessionPhone);
+  const phoneRaw = str(src.sessionPhone);
+  const phone = looksLikeTaxNumber(phoneRaw) ? null : phoneRaw;
   intake("signer_phone", "Signer block", "Applicant's telephone number", "filing_sessions.phone", phone || null);
-  if (!phone) missing.push("Signer block: the client's phone number is missing from the session.");
+  if (phone === null) missing.push("Signer block: the phone number looks like a tax number, so it was not stored. Ask the client to re-enter it.");
+  else if (!phone) missing.push("Signer block: the client's phone number is missing from the session.");
 
   // ── 12 standard answers ──
   const std = (key: string, line: string, label: string, setting: string, value: string, opts: { blankAllowed?: boolean; required?: string } = {}) => {
@@ -377,6 +432,18 @@ export function evaluateSs4Gates(g: Ss4GateInputs): { status: Exclude<Ss4Status,
 }
 
 // ── client answers at signing ─────────────────────────────────────────────
+
+/**
+ * Line 7b "Foreign" means the owner has and can get no SSN or ITIN, so the owner
+ * is a foreign person and line 9a must carry the foreign-owned wording. Returns
+ * the reason the two disagree, or null.
+ */
+export function clientAnswersConflictWith9a(idType: Ss4ClientValues["responsible_party_id_type"], line9a: string | null): string | null {
+  if (idType === "Foreign" && line9a !== `Other: ${LINE9A_FOREIGN_OWNED_DE}`) {
+    return "Line 7b says Foreign (no SSN or ITIN), but line 9a was filled as a U.S.-owned LLC. Correct the owner's residency answer and assemble again before signing.";
+  }
+  return null;
+}
 
 export interface Ss4ClientValues {
   responsible_party_id_type: "SSN" | "ITIN" | "Foreign";

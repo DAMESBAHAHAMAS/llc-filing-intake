@@ -239,6 +239,47 @@ describe("SS-4 section on the order (migration 0043)", () => {
     });
   });
 
+  it("a released hold sends a ready-to-sign section back to collecting, and it cannot be signed", async () => {
+    const pool = await setup();
+    await assembleSs4Section(pool, O_BANK, { now: T0, standard: STD });
+    await acceptAgreement(pool, O_BANK);
+    await recordIdCheck(pool, O_BANK, { result: "passed", checkedBy: "Test Reviewer" }, { now: T1, standard: STD });
+    expect((await row(pool, O_BANK)).ss4_status).toBe("ready_to_sign");
+
+    await pool.query(`UPDATE orders SET payment_status = 'released' WHERE order_id = $1`, [O_BANK]);
+    expect(await recordClientAnswers(pool, O_BANK, SIGNED, { now: T3 })).toEqual({ ok: false, errors: ["the order's payment is no longer held or collected (it is released)"] });
+
+    const r = await runSs4AssemblyOnce(pool, { now: T2, env: { SS4_ASSEMBLY_ENABLED: "true", SUNBIZ_FAX_NUMBER: "(954) 555-0100" } });
+    expect(r.statusChanges).toBeGreaterThanOrEqual(1);
+    const o = await row(pool, O_BANK);
+    expect(o.ss4_status).toBe("collecting");
+    expect(o.ss4_blockers).toEqual(["The order's payment is no longer held or collected (it is released)."]);
+    expect(o.ss4_status_history.at(-1)).toEqual({ status: "collecting", at: T2.toISOString() });
+  });
+
+  it("refuses to sign when 7b says Foreign but 9a was filled as U.S.-owned", async () => {
+    const pool = await setup();
+    await pool.query(`UPDATE filing_sessions SET filing_data = $2 WHERE filing_session_id = $1`, [S_BANK, JSON.stringify({ ...FILING, founder_location: "florida" })]);
+    await assembleSs4Section(pool, O_BANK, { now: T0, standard: STD });
+    await acceptAgreement(pool, O_BANK);
+    await recordIdCheck(pool, O_BANK, { result: "passed", checkedBy: "Test Reviewer" }, { now: T1, standard: STD });
+    const r = await recordClientAnswers(pool, O_BANK, SIGNED, { now: T3 });
+    expect(r.ok).toBe(false);
+    expect((await row(pool, O_BANK)).ss4_status).toBe("ready_to_sign");
+    expect((await recordClientAnswers(pool, O_BANK, { ...SIGNED, responsible_party_id_type: "SSN" }, { now: T3 })).ok).toBe(true);
+  });
+
+  it("an ID check cannot be recorded on a signed SS-4", async () => {
+    const pool = await setup();
+    await assembleSs4Section(pool, O_BANK, { now: T0, standard: STD });
+    await acceptAgreement(pool, O_BANK);
+    await recordIdCheck(pool, O_BANK, { result: "passed", checkedBy: "Test Reviewer" }, { now: T1, standard: STD });
+    await recordClientAnswers(pool, O_BANK, SIGNED, { now: T3 });
+    const r = await recordIdCheck(pool, O_BANK, { result: "failed", failure: "expired_id", checkedBy: "Test Reviewer" }, { now: T3 });
+    expect(r.ok).toBe(false);
+    expect((await row(pool, O_BANK)).ss4_id_check_status).toBe("passed");
+  });
+
   it("only a ready-to-sign order can be signed", async () => {
     const pool = await setup();
     await assembleSs4Section(pool, O_BANK, { now: T0, standard: STD });
