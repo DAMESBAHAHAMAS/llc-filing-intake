@@ -309,7 +309,7 @@ export async function runSs4AssemblyOnce(
   let statusChanges = 0;
   let conflicts = 0;
   for (const r of candidates) {
-    const res = await assembleSs4Section(db, r.order_id, { now: opts.now, standard: opts.standard ?? ss4StandardAnswers(env) });
+    const res = await assembleSs4Section(db, r.order_id, { now: opts.now, standard: opts.standard ?? ss4StandardAnswers() });
     if (res.outcome === "assembled" || res.outcome === "withdrawn") {
       assembled += 1;
       if (res.changed) statusChanges += 1;

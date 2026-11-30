@@ -56,7 +56,7 @@ const T1 = new Date("2026-12-01T15:00:00Z");
 const T2 = new Date("2026-12-01T16:00:00Z");
 const T3 = new Date("2026-12-02T15:00:00Z");
 
-const STD = ss4StandardAnswers({ SUNBIZ_FAX_NUMBER: "(954) 555-0100" });
+const STD = ss4StandardAnswers();
 const SIGNED = { responsible_party_id_type: "Foreign", employees_expected: 0, first_wages_date: "N/A", signature_method: "drawn", signed_date: "2026-12-02" };
 
 afterEach(() => vi.restoreAllMocks());
@@ -206,9 +206,9 @@ describe("SS-4 section on the order (migration 0043)", () => {
     });
 
     it("an empty designee fax", async () => {
-      const o = await readyExcept(async () => undefined, ss4StandardAnswers({}));
+      const o = await readyExcept(async () => undefined, { ...STD, designeeFax: "" });
       expect(o.ss4_status).toBe("collecting");
-      expect(o.ss4_blockers).toEqual([expect.stringContaining("SUNBIZ_FAX_NUMBER")]);
+      expect(o.ss4_blockers).toEqual(["Third Party Designee: the designee fax is empty."]);
     });
 
     it("an empty designee phone", async () => {
@@ -249,7 +249,7 @@ describe("SS-4 section on the order (migration 0043)", () => {
     await pool.query(`UPDATE orders SET payment_status = 'released' WHERE order_id = $1`, [O_BANK]);
     expect(await recordClientAnswers(pool, O_BANK, SIGNED, { now: T3 })).toEqual({ ok: false, errors: ["the order's payment is no longer held or collected (it is released)"] });
 
-    const r = await runSs4AssemblyOnce(pool, { now: T2, env: { SS4_ASSEMBLY_ENABLED: "true", SUNBIZ_FAX_NUMBER: "(954) 555-0100" } });
+    const r = await runSs4AssemblyOnce(pool, { now: T2, env: { SS4_ASSEMBLY_ENABLED: "true" } });
     expect(r.statusChanges).toBeGreaterThanOrEqual(1);
     const o = await row(pool, O_BANK);
     expect(o.ss4_status).toBe("collecting");
@@ -300,7 +300,7 @@ describe("SS-4 section on the order (migration 0043)", () => {
     expect((await runSs4AssemblyOnce(pool, { now: T1, env: {} })).skipped).toBe("disabled");
     expect((await row(pool, O_BANK)).ss4_status).toBeNull();
 
-    const r = await runSs4AssemblyOnce(pool, { now: T1, env: { SS4_ASSEMBLY_ENABLED: "true", SUNBIZ_FAX_NUMBER: "(954) 555-0100" } });
+    const r = await runSs4AssemblyOnce(pool, { now: T1, env: { SS4_ASSEMBLY_ENABLED: "true" } });
     expect(r).toEqual({ checked: 2, assembled: 2, statusChanges: 2, conflicts: 0, skipped: null });
     expect((await row(pool, O_BANK)).ss4_status).toBe("collecting");
     expect((await row(pool, O_ADDON_EIN)).ss4_status).toBe("collecting");
@@ -310,7 +310,7 @@ describe("SS-4 section on the order (migration 0043)", () => {
   it("logs nothing while assembling, checking IDs and signing", async () => {
     const spies = (["log", "info", "warn", "error", "debug"] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
     const pool = await setup();
-    await runSs4AssemblyOnce(pool, { now: T0, env: { SS4_ASSEMBLY_ENABLED: "true", SUNBIZ_FAX_NUMBER: "(954) 555-0100" } });
+    await runSs4AssemblyOnce(pool, { now: T0, env: { SS4_ASSEMBLY_ENABLED: "true" } });
     await acceptAgreement(pool, O_BANK);
     await recordIdCheck(pool, O_BANK, { result: "passed", checkedBy: "Test Reviewer" }, { now: T1, standard: STD });
     await recordClientAnswers(pool, O_BANK, SIGNED, { now: T3 });

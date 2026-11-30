@@ -41,7 +41,7 @@ function sources(over: Partial<Ss4Sources["filingData"]> = {}, rest: Partial<Ss4
   };
 }
 
-const STD = ss4StandardAnswers({ SUNBIZ_FAX_NUMBER: "(954) 555-0100" });
+const STD = ss4StandardAnswers();
 const value = (answers: { key: string; value: string | null }[], key: string) => answers.find((a) => a.key === key)?.value;
 
 describe("buildSs4Answers: the 33 answers", () => {
@@ -127,7 +127,7 @@ describe("buildSs4Answers: the 33 answers", () => {
     expect(value(answers, "designee_name")).toBe("Damian Knowles");
     expect(value(answers, "designee_phone")).toBe("954-667-8447");
     expect(value(answers, "designee_address")).toBe(HOUSE_REGISTERED_AGENT.florida_address);
-    expect(value(answers, "designee_fax")).toBe("(954) 555-0100");
+    expect(value(answers, "designee_fax")).toBe("954-250-6689");
     expect(value(answers, "signer_fax")).toBe("N/A");
   });
 
@@ -137,11 +137,19 @@ describe("buildSs4Answers: the 33 answers", () => {
     expect(value(answers, "designee_phone")).toBe("954-555-0199");
   });
 
-  it("reads the designee fax from SUNBIZ_FAX_NUMBER and reports it when empty", () => {
-    expect(ss4StandardAnswers({}).designeeFax).toBe("");
-    expect(ss4StandardAnswers({ SUNBIZ_FAX_NUMBER: "  (954) 555-0100 " }).designeeFax).toBe("(954) 555-0100");
-    const { missing } = buildSs4Answers(sources(), ss4StandardAnswers({}));
-    expect(missing).toEqual([expect.stringContaining("designee fax is empty")]);
+  it("uses the Telnyx fax line as the designee fax, from config not the environment", () => {
+    const before = process.env.SUNBIZ_FAX_NUMBER;
+    process.env.SUNBIZ_FAX_NUMBER = "(954) 555-0100";
+    try {
+      expect(ss4StandardAnswers().designeeFax).toBe("954-250-6689");
+    } finally {
+      if (before === undefined) delete process.env.SUNBIZ_FAX_NUMBER; else process.env.SUNBIZ_FAX_NUMBER = before;
+    }
+  });
+
+  it("reports an empty designee fax", () => {
+    const { missing } = buildSs4Answers(sources(), { ...STD, designeeFax: " " });
+    expect(missing).toEqual(["Third Party Designee: the designee fax is empty."]);
   });
 
   it("reports an empty designee phone", () => {
@@ -150,7 +158,7 @@ describe("buildSs4Answers: the 33 answers", () => {
   });
 
   it("keeps the designee the same person the client authorizes in the signed statement", () => {
-    expect(SS4_DESIGNEE_STATEMENT_INTRO).toContain(`I authorize ${ss4StandardAnswers({}).designeeName} (Designee)`);
+    expect(SS4_DESIGNEE_STATEMENT_INTRO).toContain(`I authorize ${ss4StandardAnswers().designeeName} (Designee)`);
   });
 
   it("names every missing intake answer by line", () => {

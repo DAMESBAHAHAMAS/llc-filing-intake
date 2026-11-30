@@ -11,9 +11,9 @@
  * Off is the default, and anything other than "true" is off.
  *
  * Open with Damian (do not guess values):
- * - TODO(D11): the designee's phone and fax numbers for the SS-4 "Third Party
- *   Designee" section. ein/ss4.ts already reports them as named gaps
- *   (designee.phone, designee.fax) until the EIN step supplies them.
+ * - D11, settled: designee phone 954-667-8447 (28 Nov 2026) and designee fax
+ *   954-250-6689, our Telnyx fax line (30 Nov 2026). Both live in
+ *   ein/ss4StandardAnswers.ts.
  * - TODO(O22): whether this designee authorization is enough, or a Form 2848
  *   (Power of Attorney) is needed instead. Nothing here decides that.
  *

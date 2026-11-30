@@ -28,7 +28,6 @@ import type { FilingSessionRecord } from "../pdf/types.js";
 import { HOUSE_REGISTERED_AGENT } from "../pdf/types.js";
 import { LINE9A_FOREIGN_OWNED_DE, US_STATES, splitUsAddress, ss4Date } from "./ss4.js";
 import type { Ss4StandardAnswers } from "./ss4StandardAnswers.js";
-import { SUNBIZ_FAX_SETTING } from "./ss4StandardAnswers.js";
 
 /** Line 9a write-in for a U.S.-owned single-member LLC (SS-4 instructions, Disregarded entities). */
 export const LINE9A_DOMESTIC_DE = "Disregarded entity";
@@ -361,15 +360,9 @@ export function buildSs4Answers(src: Ss4Sources, standard: Ss4StandardAnswers): 
     required: "Third Party Designee: the designee phone is empty.",
   });
   std("designee_address", "Third Party Designee", "Designee's address and ZIP code", "designeeAddress", standard.designeeAddress);
-  answers.push({
-    key: "designee_fax",
-    line: "Third Party Designee",
-    label: "Designee's fax number (where the IRS faxes the EIN)",
-    category: "standard",
-    source: `environment setting ${SUNBIZ_FAX_SETTING} (the fax our Sunbiz filings are sent from)`,
-    value: standard.designeeFax,
+  std("designee_fax", "Third Party Designee", "Designee's fax number (where the IRS faxes the EIN)", "designeeFax", standard.designeeFax, {
+    required: "Third Party Designee: the designee fax is empty.",
   });
-  if (!standard.designeeFax.trim()) missing.push(`Third Party Designee: the designee fax is empty. Set ${SUNBIZ_FAX_SETTING} to the fax number our Sunbiz filings are sent from.`);
   std("signer_fax", "Signer block", "Applicant's fax number", "signerFax", standard.signerFax);
 
   // ── 5 client slots, empty until signing ──

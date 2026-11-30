@@ -4,21 +4,11 @@
  * Change an answer here and every SS-4 section assembled from then on carries
  * the new value (a signed section is never re-assembled).
  *
- * Settled by Damian on 28 Nov 2026: designee phone 954-667-8447 (the business
- * voice number), designee fax = the fax number our Sunbiz filings are sent from.
+ * Settled by Damian: designee phone 954-667-8447, the business voice number
+ * (28 Nov 2026); designee fax 954-250-6689, our Telnyx fax line, live from
+ * 30 Nov 2026 (30 Nov 2026, replacing the earlier "same as the Sunbiz fax").
  */
 import { HOUSE_REGISTERED_AGENT } from "../pdf/types.js";
-
-/**
- * The fax number our Sunbiz filing data is sent from. The SS-4 designee fax is
- * this same setting (the IRS faxes the EIN back to it), never a second copy of
- * the number.
- *
- * No such setting existed before A6Y2-T195 (searched 28 Nov 2026: code,
- * .env.example, render.yaml, DEPLOY.md). Damian chose to add it empty: until
- * SUNBIZ_FAX_NUMBER is set, no order can reach "ready to sign".
- */
-export const SUNBIZ_FAX_SETTING = "SUNBIZ_FAX_NUMBER";
 
 export interface Ss4StandardAnswers {
   /** Line 3: executor, administrator, trustee, "care of" name. */
@@ -40,18 +30,14 @@ export interface Ss4StandardAnswers {
   designeePhone: string;
   /** Street, city, state and ZIP on one line. */
   designeeAddress: string;
-  /** Read from SUNBIZ_FAX_NUMBER. Empty blocks "ready to sign". */
+  /** Where the IRS faxes the EIN back. Empty blocks "ready to sign". */
   designeeFax: string;
   /** Signer block fax. */
   signerFax: string;
 }
 
-/**
- * The standard answers, with the designee fax read from the environment at the
- * moment of assembly (so setting SUNBIZ_FAX_NUMBER takes effect without a deploy
- * of this file).
- */
-export function ss4StandardAnswers(env: NodeJS.ProcessEnv = process.env): Ss4StandardAnswers {
+/** The standard answers. Every value is fixed here; none comes from the environment. */
+export function ss4StandardAnswers(): Ss4StandardAnswers {
   return {
     line3CareOf: "N/A",
     line8cOrganizedInUs: "Yes",
@@ -67,7 +53,8 @@ export function ss4StandardAnswers(env: NodeJS.ProcessEnv = process.env): Ss4Sta
     // Our office: the Davie address the house registered agent uses. Pointed at,
     // not copied, so the two cannot drift apart.
     designeeAddress: HOUSE_REGISTERED_AGENT.florida_address,
-    designeeFax: (env[SUNBIZ_FAX_SETTING] ?? "").trim(),
+    // Our Telnyx fax line (Damian, 30 Nov 2026). The IRS faxes the EIN back here.
+    designeeFax: "954-250-6689",
     signerFax: "N/A",
   };
 }
