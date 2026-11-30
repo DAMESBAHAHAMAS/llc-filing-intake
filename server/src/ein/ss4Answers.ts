@@ -34,7 +34,25 @@ export const LINE9A_DOMESTIC_DE = "Disregarded entity";
 
 export type Ss4Category = "intake" | "standard" | "client";
 
-export type Ss4Status = "collecting" | "waiting_on_id_check" | "ready_to_sign" | "signed";
+export type Ss4Status =
+  | "collecting"
+  | "waiting_on_id_check"
+  | "ready_to_sign"
+  | "signed"
+  // Migration 0044 (Telnyx inbound fax): after signing.
+  | "awaiting_ein" // faxed to the IRS, no EIN yet (set by the outbound fax step, not built yet)
+  | "ein_fax_received"; // an IRS fax was linked to the order; a person must read the EIN off it
+
+/**
+ * Statuses the SS-4 assembly never re-assembles, downgrades or withdraws: the
+ * section is signed, and everything after signing builds on that signature.
+ */
+export const SS4_FINAL_STATUSES = ["signed", "awaiting_ein", "ein_fax_received"] as const;
+export type Ss4FinalStatus = (typeof SS4_FINAL_STATUSES)[number];
+
+export function isFinalSs4Status(s: string | null | undefined): s is Ss4FinalStatus {
+  return typeof s === "string" && (SS4_FINAL_STATUSES as readonly string[]).includes(s);
+}
 
 /** The status names in Damian's words, for screens and reports. */
 export const SS4_STATUS_LABEL: Record<Ss4Status, string> = {
@@ -42,6 +60,8 @@ export const SS4_STATUS_LABEL: Record<Ss4Status, string> = {
   waiting_on_id_check: "waiting on ID check",
   ready_to_sign: "ready to sign",
   signed: "signed",
+  awaiting_ein: "awaiting EIN",
+  ein_fax_received: "EIN fax received, check",
 };
 
 export interface Ss4Answer {
@@ -403,7 +423,7 @@ export interface Ss4GateInputs {
  *                      current line 7a name
  * ready_to_sign:       all gates pass
  */
-export function evaluateSs4Gates(g: Ss4GateInputs): { status: Exclude<Ss4Status, "signed">; blockers: string[] } {
+export function evaluateSs4Gates(g: Ss4GateInputs): { status: Exclude<Ss4Status, Ss4FinalStatus>; blockers: string[] } {
   const blockers = [...g.missing];
   if (!g.serviceAgreementAcceptedAt) blockers.push("The client has not accepted the Client Service Agreement at checkout.");
   const collecting = blockers.length > 0;

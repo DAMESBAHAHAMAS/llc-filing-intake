@@ -5,25 +5,33 @@
  *   builds the 33 answers (ein/ss4Answers.ts), checks the gates and stores the
  *   result on the order, adding a timestamped history entry whenever the status
  *   changes. An order without the EIN service gets no section. A signed section
- *   is never touched again.
+ *   is never touched again, and neither is one past signing (awaiting_ein,
+ *   ein_fax_received: SS4_FINAL_STATUSES, migration 0044).
  * - recordIdCheck: stores the result of the ID check (passed, or failed with a
  *   reason), who recorded it, when, and the line 7a name it was checked against.
  *   Never an ID number.
  * - recordClientAnswers: stores the five client answers from the signed
  *   envelope and moves a "ready to sign" order to "signed".
  * - runSs4AssemblyOnce: the poller pass. Off unless SS4_ASSEMBLY_ENABLED=true.
+ * - markEinFaxReceived: moves an order from awaiting_ein to ein_fax_received when
+ *   an IRS fax is linked to it (ein/einFaxInbound.ts). returnToAwaitingEin undoes
+ *   that when the operator unlinks a wrong fax. Apart from that undo, nothing in
+ *   this file moves an order INTO awaiting_ein: the outbound fax step will.
  *
  * Nothing here sends, faxes, contacts the client, or writes to Zoho or Stripe.
  * Nothing here logs an answer: log lines carry counts and order ids only.
  */
 import { EIN_CARRYING_CODES } from "./onboarding.js";
 import {
+  SS4_FINAL_STATUSES,
   buildSs4Answers,
   clientAnswersConflictWith9a,
   evaluateSs4Gates,
+  isFinalSs4Status,
   validateClientAnswers,
   type IdCheckFailure,
   type Ss4Answer,
+  type Ss4FinalStatus,
   type Ss4Sources,
   type Ss4Status,
 } from "./ss4Answers.js";
@@ -31,6 +39,13 @@ import { ss4StandardAnswers, type Ss4StandardAnswers } from "./ss4StandardAnswer
 import type { Queryable } from "../offers/einUpsell.js";
 
 const MONEY_TAKEN = ["authorized", "paid"];
+
+/**
+ * SQL list of the statuses no assembly, withdrawal or ID check may overwrite:
+ * ('signed', 'awaiting_ein', 'ein_fax_received'). Every guard below that used to
+ * protect only 'signed' uses this list.
+ */
+const FINAL_SQL = `(${SS4_FINAL_STATUSES.map((s) => `'${s}'`).join(", ")})`;
 
 export interface Ss4HistoryEntry {
   status: Ss4Status;
@@ -131,7 +146,7 @@ export type AssembleResult =
   | { outcome: "no_section"; reason: "order_not_found" | "no_ein_service" | "not_held_or_paid" }
   | { outcome: "withdrawn"; reason: "no_ein_service" | "not_held_or_paid"; changed: boolean }
   | { outcome: "signed_unchanged" }
-  | { outcome: "assembled"; status: Exclude<Ss4Status, "signed">; changed: boolean; blockers: string[]; answers: Ss4Answer[] }
+  | { outcome: "assembled"; status: Exclude<Ss4Status, Ss4FinalStatus>; changed: boolean; blockers: string[]; answers: Ss4Answer[] }
   | { outcome: "conflict" };
 
 /**
@@ -146,7 +161,8 @@ export async function assembleSs4Section(
   const now = opts.now ?? new Date();
   const order = await loadOrder(db, orderId);
   if (!order) return { outcome: "no_section", reason: "order_not_found" };
-  if (order.ss4_status === "signed") return { outcome: "signed_unchanged" };
+  // Signed, or past signing (awaiting_ein, ein_fax_received): never re-assembled.
+  if (isFinalSs4Status(order.ss4_status)) return { outcome: "signed_unchanged" };
   const lost = !orderCarriesEin(order.line_items) ? "no_ein_service" : !MONEY_TAKEN.includes(order.payment_status) ? "not_held_or_paid" : null;
   if (lost && !order.ss4_status) return { outcome: "no_section", reason: lost };
   if (lost) {
@@ -160,7 +176,7 @@ export async function assembleSs4Section(
     const history = appendHistory(order.ss4_status_history, order.ss4_status, "collecting", now);
     const res = await db.query(
       `UPDATE orders SET ss4_status = 'collecting', ss4_blockers = $2::jsonb, ss4_status_history = $3::jsonb, ss4_assembled_at = $4
-        WHERE order_id = $1 AND COALESCE(ss4_status, '') = $5 AND COALESCE(ss4_status, '') <> 'signed'`,
+        WHERE order_id = $1 AND COALESCE(ss4_status, '') = $5 AND COALESCE(ss4_status, '') NOT IN ${FINAL_SQL}`,
       [orderId, JSON.stringify([blocker]), JSON.stringify(history), now.toISOString(), order.ss4_status],
     );
     if ((res.rowCount ?? 0) === 0) return { outcome: "conflict" };
@@ -184,7 +200,7 @@ export async function assembleSs4Section(
     `UPDATE orders
         SET ss4_answers = $2::jsonb, ss4_status = $3, ss4_blockers = $4::jsonb,
             ss4_status_history = $5::jsonb, ss4_assembled_at = $6
-      WHERE order_id = $1 AND COALESCE(ss4_status, '') = $7 AND COALESCE(ss4_status, '') <> 'signed'`,
+      WHERE order_id = $1 AND COALESCE(ss4_status, '') = $7 AND COALESCE(ss4_status, '') NOT IN ${FINAL_SQL}`,
     [orderId, JSON.stringify(answers), status, JSON.stringify(blockers), JSON.stringify(history), now.toISOString(), order.ss4_status ?? ""],
   );
   if ((result.rowCount ?? 0) === 0) return { outcome: "conflict" };
@@ -221,13 +237,13 @@ export async function recordIdCheck(
 
   const order = await loadOrder(db, orderId);
   if (!order || !order.ss4_status) return { ok: false, error: "this order has no SS-4 section" };
-  if (order.ss4_status === "signed") return { ok: false, error: "the SS-4 is already signed" };
+  if (isFinalSs4Status(order.ss4_status)) return { ok: false, error: "the SS-4 is already signed" };
   const line7a = order.ss4_answers?.find((a) => a.key === "line_7a_responsible_party")?.value ?? null;
   if (input.result === "passed" && !line7a) return { ok: false, error: "line 7a is not filled yet, so there is no name to check the IDs against" };
 
   const written = await db.query(
     `UPDATE orders SET ss4_id_check_status = $2, ss4_id_check_failure = $3, ss4_id_check_name = $4, ss4_id_check_by = $5, ss4_id_check_at = $6
-      WHERE order_id = $1 AND COALESCE(ss4_status, '') NOT IN ('', 'signed')`,
+      WHERE order_id = $1 AND COALESCE(ss4_status, '') <> '' AND COALESCE(ss4_status, '') NOT IN ${FINAL_SQL}`,
     [orderId, input.result, input.result === "failed" ? input.failure : null, line7a, checkedBy, now.toISOString()],
   );
   if ((written.rowCount ?? 0) === 0) return { ok: false, error: "the SS-4 was signed or removed while recording the ID check; nothing was changed" };
@@ -286,7 +302,7 @@ export function ss4AssemblyEnabled(env: NodeJS.ProcessEnv = process.env): boolea
 
 /**
  * One poller pass: assembles every held or paid order that carries the EIN
- * service and is not signed yet. Idempotent: an unchanged order is rewritten
+ * service and is not signed yet (nor past signing: SS4_FINAL_STATUSES). Idempotent: an unchanged order is rewritten
  * with the same status and no new history entry.
  */
 export async function runSs4AssemblyOnce(
@@ -297,7 +313,7 @@ export async function runSs4AssemblyOnce(
   if (!ss4AssemblyEnabled(env)) return { checked: 0, assembled: 0, statusChanges: 0, conflicts: 0, skipped: "disabled" };
   const { rows } = await db.query(
     `SELECT order_id, line_items, payment_status, ss4_status FROM orders
-      WHERE COALESCE(ss4_status, '') <> 'signed'
+      WHERE COALESCE(ss4_status, '') NOT IN ${FINAL_SQL}
         AND (payment_status IN ('authorized', 'paid') OR ss4_status IS NOT NULL)`,
   );
   // New sections: held or paid orders that carry the EIN. Existing unsigned
@@ -318,4 +334,47 @@ export async function runSs4AssemblyOnce(
     }
   }
   return { checked: candidates.length, assembled, statusChanges, conflicts, skipped: null };
+}
+
+/**
+ * Migration 0044: an IRS fax was linked to this order, by hand (no fax is ever
+ * linked automatically). Moves awaiting_ein to
+ * ein_fax_received with a history entry of the usual shape. Only an order in
+ * awaiting_ein moves; the UPDATE re-checks that, so a concurrent link cannot move
+ * it twice. Call it inside the transaction that links the fax, after locking the
+ * order row. Returns false when the order was not awaiting an EIN.
+ */
+export async function markEinFaxReceived(db: Queryable, orderId: string, opts: { now?: Date } = {}): Promise<boolean> {
+  const now = opts.now ?? new Date();
+  const { rows } = await db.query(`SELECT ss4_status, ss4_status_history FROM orders WHERE order_id = $1`, [orderId]);
+  const r = rows[0];
+  if (!r || r.ss4_status !== "awaiting_ein") return false;
+  const history = appendHistory(parseJson<Ss4HistoryEntry[]>(r.ss4_status_history), "awaiting_ein", "ein_fax_received", now);
+  const res = await db.query(
+    `UPDATE orders SET ss4_status = 'ein_fax_received', ss4_status_history = $2::jsonb
+      WHERE order_id = $1 AND ss4_status = 'awaiting_ein'`,
+    [orderId, JSON.stringify(history)],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
+/**
+ * Migration 0044: the fax linked to this order was the wrong one and was
+ * unlinked by hand (POST /api/ein-faxes/:faxId/unlink). Moves ein_fax_received
+ * back to awaiting_ein with a history entry, so the right fax can be linked.
+ * Only an order in ein_fax_received moves; call it inside the unlinking
+ * transaction, after locking the order row. Returns false otherwise.
+ */
+export async function returnToAwaitingEin(db: Queryable, orderId: string, opts: { now?: Date } = {}): Promise<boolean> {
+  const now = opts.now ?? new Date();
+  const { rows } = await db.query(`SELECT ss4_status, ss4_status_history FROM orders WHERE order_id = $1`, [orderId]);
+  const r = rows[0];
+  if (!r || r.ss4_status !== "ein_fax_received") return false;
+  const history = appendHistory(parseJson<Ss4HistoryEntry[]>(r.ss4_status_history), "ein_fax_received", "awaiting_ein", now);
+  const res = await db.query(
+    `UPDATE orders SET ss4_status = 'awaiting_ein', ss4_status_history = $2::jsonb
+      WHERE order_id = $1 AND ss4_status = 'ein_fax_received'`,
+    [orderId, JSON.stringify(history)],
+  );
+  return (res.rowCount ?? 0) > 0;
 }
