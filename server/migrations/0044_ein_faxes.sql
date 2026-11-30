@@ -14,9 +14,11 @@
 --    awaiting_ein      faxed to the IRS, no EIN yet (set by the outbound fax step,
 --                      which is not built yet: nothing in this PR sets it)
 --    ein_fax_received  an IRS fax is linked to the order; a person must read it
--- 0043 declared the CHECK inline on ADD COLUMN, so Postgres named it
--- orders_ss4_status_check.
-ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_ss4_status_check;
+-- 0043 names this CHECK orders_ss4_status_check explicitly. It is dropped by
+-- that exact name, without IF EXISTS: if the name ever differs, this statement
+-- fails before anything else runs, instead of leaving the old CHECK in place
+-- to reject the two new statuses.
+ALTER TABLE orders DROP CONSTRAINT orders_ss4_status_check;
 ALTER TABLE orders ADD CONSTRAINT orders_ss4_status_check
   CHECK (ss4_status IS NULL OR ss4_status IN (
     'collecting', 'waiting_on_id_check', 'ready_to_sign', 'signed', 'awaiting_ein', 'ein_fax_received'

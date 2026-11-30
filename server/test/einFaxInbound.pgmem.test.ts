@@ -126,16 +126,17 @@ const BASE = `
 `;
 
 function migration(file: string): string {
-  let sql = readFileSync(new URL(`../migrations/${file}`, import.meta.url), "utf8")
+  const sql = readFileSync(new URL(`../migrations/${file}`, import.meta.url), "utf8")
     .replace(/^--.*$/gm, "")
     .replace(/ALTER TABLE \w+ ENABLE ROW LEVEL SECURITY;/g, "")
     .replace(/COMMENT ON COLUMN[\s\S]*?';/g, "");
-  if (file.startsWith("0043")) {
-    // Postgres names 0043's inline CHECK orders_ss4_status_check (the name 0044
-    // drops); pg-mem would name it orders_constraint_N, so name it explicitly.
-    const before = sql;
-    sql = sql.replace(/ss4_status text\s+CHECK \(/, "ss4_status text CONSTRAINT orders_ss4_status_check CHECK (");
-    if (sql === before) throw new Error("0043 no longer declares the ss4_status CHECK inline; update this test");
+  // 0044 drops the ss4_status CHECK by the exact name 0043 gives it, with no IF
+  // EXISTS. Hold the two files to that name, so a rename in either fails here.
+  if (file.startsWith("0043") && !/ss4_status text\s+CONSTRAINT orders_ss4_status_check CHECK \(/.test(sql)) {
+    throw new Error("0043 must name the ss4_status CHECK orders_ss4_status_check (0044 drops it by that name)");
+  }
+  if (file.startsWith("0044") && !/DROP CONSTRAINT orders_ss4_status_check;/.test(sql)) {
+    throw new Error("0044 must drop orders_ss4_status_check by name, without IF EXISTS");
   }
   return sql;
 }
