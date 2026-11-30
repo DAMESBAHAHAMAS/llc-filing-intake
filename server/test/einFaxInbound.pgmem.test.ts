@@ -13,7 +13,6 @@ vi.hoisted(() => {
 import { mountTelnyxFaxWebhook, TELNYX_FAX_WEBHOOK_PATH } from "../src/routes/webhooksTelnyxFax.js";
 import { createEinFaxesRouter } from "../src/routes/einFaxes.js";
 import {
-  EIN_FAX_CANDIDATES_SQL,
   MAX_ALERT_ATTEMPTS,
   MAX_DELETE_ATTEMPTS,
   MAX_DOWNLOAD_ATTEMPTS,
@@ -421,7 +420,8 @@ describe("F1: a valid signed fax.received", () => {
     await h.flush();
 
     const f = (await fax(h.pool))!;
-    expect(f.status).toBe("matched");
+    // Stored, never linked automatically, even with exactly one order waiting.
+    expect(f.status).toBe("unmatched");
     expect(Buffer.compare(f.pdf_bytes, PDF)).toBe(0);
     expect(f.byte_size).toBe(PDF.length);
     expect(f.sha256).toBe(createHash("sha256").update(PDF).digest("hex"));
@@ -431,8 +431,9 @@ describe("F1: a valid signed fax.received", () => {
     expect(f.page_count).toBe(1);
     expect(f.partial_content).toBe(false);
     expect(new Date(f.received_at).toISOString()).toBe("2026-11-30T14:59:50.123Z");
-    expect(f.order_id).toBe(O1);
-    expect(f.match_result).toBe("matched");
+    expect(f.order_id).toBeNull();
+    expect(f.match_result).toBe("awaiting_approval");
+    expect(f.match_candidates).toBe(1);
     expect(f.telnyx_deleted_at).not.toBeNull();
     // The link itself is never stored.
     expect(JSON.stringify(f)).not.toContain("media.example.test");
@@ -450,11 +451,11 @@ describe("F1: a valid signed fax.received", () => {
     expect(h.calls[1].auth).toBe(`Bearer ${API_KEY}`);
 
     expect(h.alerts).toHaveLength(1);
-    expect(h.alerts[0].subject).toBe(`EIN fax received: matched to order ${O1}`);
+    expect(h.alerts[0].subject).toBe("EIN fax received: awaiting your approval");
+    expect(h.alerts[0].body).not.toContain(O1);
     const o = await order(h.pool, O1);
-    expect(o.ss4_status).toBe("ein_fax_received");
-    expect(o.history.at(-1)).toEqual({ status: "ein_fax_received", at: NOW.toISOString() });
-    expect(o.history).toHaveLength(3);
+    expect(o.ss4_status).toBe("awaiting_ein");
+    expect(o.history).toHaveLength(2);
   });
 });
 
@@ -562,51 +563,84 @@ describe("F6: partial_content true", () => {
   });
 });
 
-describe("F7: matching", () => {
-  it("one order awaiting an EIN: matched", async () => {
+describe("F7: no fax is ever linked automatically (Damian, 30 Nov 2026)", () => {
+  it("one order awaiting an EIN: the fax is stored unmatched and the order does not move", async () => {
     const h = await setup();
     await addOrder(h.pool, O1, "awaiting_ein");
     await addOrder(h.pool, O2, "signed");
     await addOrder(h.pool, O3, null);
     await h.send(event("fax.received"));
     await h.flush();
-    expect((await fax(h.pool))!).toMatchObject({ status: "matched", order_id: O1, match_candidates: 1 });
-    expect((await order(h.pool, O1)).ss4_status).toBe("ein_fax_received");
+    expect((await fax(h.pool))!).toMatchObject({ status: "unmatched", order_id: null, match_result: "awaiting_approval", match_candidates: 1 });
+    const o = await order(h.pool, O1);
+    expect(o.ss4_status).toBe("awaiting_ein");
+    expect(o.history.map((e: { status: string }) => e.status)).not.toContain("ein_fax_received");
     expect((await order(h.pool, O2)).ss4_status).toBe("signed");
+    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: awaiting your approval"]);
+    expect(h.alerts[0].body).toContain("no fax is linked to an order without your approval");
+    expect(h.alerts[0].body).toContain("Orders awaiting an EIN when it was stored: 1.");
   });
 
-  it("no order awaiting an EIN: unmatched", async () => {
+  it("no order awaiting an EIN: stored unmatched", async () => {
     const h = await setup();
     await addOrder(h.pool, O2, "signed");
     await h.send(event("fax.received"));
     await h.flush();
-    expect((await fax(h.pool))!).toMatchObject({ status: "unmatched", order_id: null, match_result: "no_candidates", match_candidates: 0 });
-    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: unmatched"]);
-    expect(h.alerts[0].body).toContain("no order is awaiting an EIN");
+    expect((await fax(h.pool))!).toMatchObject({ status: "unmatched", order_id: null, match_result: "awaiting_approval", match_candidates: 0 });
+    expect(h.alerts[0].body).toContain("Orders awaiting an EIN when it was stored: 0.");
   });
 
-  it("two orders awaiting an EIN: unmatched, and neither order moves", async () => {
+  it("two orders awaiting an EIN: stored unmatched, and neither order moves", async () => {
     const h = await setup();
     await addOrder(h.pool, O1, "awaiting_ein");
     await addOrder(h.pool, O2, "awaiting_ein");
     await h.send(event("fax.received"));
     await h.flush();
-    expect((await fax(h.pool))!).toMatchObject({ status: "unmatched", match_result: "several_candidates", match_candidates: 2 });
+    expect((await fax(h.pool))!).toMatchObject({ status: "unmatched", match_result: "awaiting_approval", match_candidates: 2 });
     expect((await order(h.pool, O1)).ss4_status).toBe("awaiting_ein");
     expect((await order(h.pool, O2)).ss4_status).toBe("awaiting_ein");
-    expect(h.alerts[0].body).toContain("2 orders are awaiting an EIN");
   });
 
-  it("two faxes, one waiting order: only the first claims it", async () => {
+  it("two faxes, one waiting order: both stored unmatched, the order untouched", async () => {
     const h = await setup();
     await addOrder(h.pool, O1, "awaiting_ein");
     await h.send(event("fax.received"));
     await h.send(event("fax.received", { fax_id: FAX_2 }));
     await h.flush();
-    expect((await fax(h.pool, FAX_1))!).toMatchObject({ status: "matched", order_id: O1 });
+    expect((await fax(h.pool, FAX_1))!).toMatchObject({ status: "unmatched", order_id: null });
     expect((await fax(h.pool, FAX_2))!).toMatchObject({ status: "unmatched", order_id: null });
-    const o = await order(h.pool, O1);
-    expect(o.history.filter((e: { status: string }) => e.status === "ein_fax_received")).toHaveLength(1);
+    expect((await order(h.pool, O1)).ss4_status).toBe("awaiting_ein");
+  });
+
+  it("storing a fax never writes to orders: only the operator link route does", async () => {
+    const h = await setup();
+    await addOrder(h.pool, O1, "awaiting_ein");
+    const writes: string[] = [];
+    const ORDER_WRITE = /\b(UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+orders\b/i;
+    const watch = (sql: unknown) => {
+      if (typeof sql === "string" && ORDER_WRITE.test(sql)) writes.push(sql);
+    };
+    const realDb = h.deps.db;
+    const realConnect = h.pool.connect.bind(h.pool);
+    (h.deps as { db: EinFaxDeps["db"] }).db = {
+      query: ((sql: string, params?: unknown[]) => {
+        watch(sql);
+        return realDb.query(sql, params);
+      }) as EinFaxDeps["db"]["query"],
+      connect: async () => {
+        const client = await realConnect();
+        const q = client.query.bind(client);
+        (client as { query: unknown }).query = (sql: string, params?: unknown[]) => {
+          watch(sql);
+          return q(sql, params);
+        };
+        return client;
+      },
+    } as EinFaxDeps["db"];
+    await h.send(event("fax.received"));
+    await h.flush();
+    expect((await fax(h.pool))!.status).toBe("unmatched");
+    expect(writes).toEqual([]);
   });
 });
 
@@ -686,7 +720,7 @@ describe("the sweeper and retries", () => {
     expect(f.telnyx_deleted_at).toBeNull();
     expect(f.telnyx_delete_error).toBe("no_api_key");
     expect(h.calls.filter((c) => c.url.startsWith("https://api.telnyx.com"))).toHaveLength(0);
-    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: unmatched", "EIN fax: Telnyx copy not deleted"]);
+    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: awaiting your approval", "EIN fax: Telnyx copy not deleted"]);
   });
 
   it("a failed delete at Telnyx is logged with its status code and processing carries on", async () => {
@@ -726,7 +760,7 @@ describe("follow-ups survive a stop after the store, and a failed alert never sk
     h.failOnce(/SET next_followup_at = \$2\s+WHERE fax_id = \$1 AND \(\$4::boolean/); // the process stops right after the COMMIT
     await h.flush();
     let f = (await fax(h.pool))!;
-    expect(f).toMatchObject({ status: "matched", order_id: O1, alerted_at: null, telnyx_deleted_at: null });
+    expect(f).toMatchObject({ status: "unmatched", order_id: null, alerted_at: null, telnyx_deleted_at: null });
     expect(f.next_followup_at).not.toBeNull();
     expect(h.alerts).toHaveLength(0);
     expect(deletes(h)).toBe(0);
@@ -735,7 +769,7 @@ describe("follow-ups survive a stop after the store, and a failed alert never sk
     minutes(h, 3);
     expect((await runEinFaxSweepOnce(h.deps)).followedUp).toBe(1);
     f = (await fax(h.pool))!;
-    expect(h.alerts.map((a) => a.subject)).toEqual([`EIN fax received: matched to order ${O1}`]);
+    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: awaiting your approval"]);
     expect(f.alerted_at).not.toBeNull();
     expect(f.telnyx_deleted_at).not.toBeNull();
     expect(f.next_followup_at).toBeNull();
@@ -765,7 +799,7 @@ describe("follow-ups survive a stop after the store, and a failed alert never sk
     expect(f.alerted_at).not.toBeNull();
     expect(f.alert_attempts).toBe(3);
     expect(f.next_followup_at).toBeNull();
-    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: unmatched"]);
+    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: awaiting your approval"]);
     expect(deletes(h)).toBe(1);
   });
 
@@ -824,7 +858,7 @@ describe("follow-ups survive a stop after the store, and a failed alert never sk
     expect(f.telnyx_deleted_at).toBeNull();
     expect(f.telnyx_delete_error).toBe("http:500");
     expect(f.next_followup_at).toBeNull();
-    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: unmatched", "EIN fax: Telnyx copy not deleted"]);
+    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: awaiting your approval", "EIN fax: Telnyx copy not deleted"]);
     expect(h.alerts[1].body).toContain("http:500");
   });
 
@@ -922,36 +956,7 @@ describe("a fax that is never recorded or never finishes arriving is alerted", (
     await h.flush();
     h.clock.now = new Date(NOW.getTime() + 2 * STALLED_AFTER_MS);
     await runEinFaxSweepOnce(h.deps);
-    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: unmatched"]);
-  });
-});
-
-describe("the candidate orders are locked while a fax claims one", () => {
-  it("the candidate query locks its rows (FOR UPDATE), and a candidate taken in between leaves the fax 'claimed_concurrently'", async () => {
-    const h = await setup();
-    // O1 was claimed by another fax's transaction after this one read it as a candidate.
-    await addOrder(h.pool, O1, "ein_fax_received");
-    const seen: string[] = [];
-    const realConnect = h.pool.connect.bind(h.pool);
-    (h.deps as { db: EinFaxDeps["db"] }).db = {
-      query: h.deps.db.query.bind(h.deps.db),
-      connect: async () => {
-        const client = await realConnect();
-        const q = client.query.bind(client);
-        (client as { query: unknown }).query = (sql: string, params?: unknown[]) => {
-          if (typeof sql === "string") seen.push(sql);
-          if (sql === EIN_FAX_CANDIDATES_SQL) return Promise.resolve({ rows: [{ order_id: O1 }], rowCount: 1 });
-          return q(sql, params);
-        };
-        return client;
-      },
-    } as EinFaxDeps["db"];
-    await h.send(event("fax.received"));
-    await h.flush();
-    expect(seen.find((q) => q.includes("ss4_status = 'awaiting_ein'"))).toMatch(/FOR UPDATE$/);
-    expect((await fax(h.pool))!).toMatchObject({ status: "unmatched", order_id: null, match_result: "claimed_concurrently", match_candidates: 1 });
-    expect((await order(h.pool, O1)).ss4_status).toBe("ein_fax_received");
-    expect(h.alerts[0].body).toContain("claimed by another fax at the same moment");
+    expect(h.alerts.map((a) => a.subject)).toEqual(["EIN fax received: awaiting your approval"]);
   });
 });
 
@@ -1023,7 +1028,7 @@ describe("operator routes: list, link by hand, read the PDF", () => {
 
     const list = (await (await op(h, "/api/ein-faxes")).json()) as { faxes: Array<Record<string, unknown>> };
     expect(list.faxes).toHaveLength(1);
-    expect(list.faxes[0]).toMatchObject({ fax_id: FAX_1, status: "unmatched", stored: true, match_result: "several_candidates", match_candidates: 2, page_count: 1 });
+    expect(list.faxes[0]).toMatchObject({ fax_id: FAX_1, status: "unmatched", stored: true, match_result: "awaiting_approval", match_candidates: 2, page_count: 1 });
     const listed = JSON.stringify(list);
     expect(listed).not.toContain(SENDER);
     expect(listed).not.toContain(OUR_FAX);
@@ -1056,20 +1061,21 @@ describe("operator routes: list, link by hand, read the PDF", () => {
     expect((await op(h, `/api/ein-faxes/${FAX_2}/pdf`)).status).toBe(404);
   });
 
-  it("a wrong automatic match is undone with unlink, and the real EIN fax is then linked", async () => {
+  it("a wrong approved link is undone with unlink, and the real EIN fax is then linked", async () => {
     const h = await setup();
     await addOrder(h.pool, O1, "awaiting_ein");
-    // A junk fax reaches the line first and is matched to the only waiting order.
+    const link = (faxId: string) => op(h, `/api/ein-faxes/${faxId}/link`, { method: "POST", body: JSON.stringify({ order_id: O1, linked_by: "Test Operator" }) });
+    // A junk fax reaches the line first; it is stored unmatched and then linked by hand, wrongly.
     await h.send(event("fax.received"));
     await h.flush();
-    expect((await fax(h.pool, FAX_1))!).toMatchObject({ status: "matched", order_id: O1 });
-    expect(h.alerts[0].body).toContain(`/api/ein-faxes/${FAX_1}/unlink`);
-    // The real IRS fax arrives later: no candidate left.
+    expect((await fax(h.pool, FAX_1))!).toMatchObject({ status: "unmatched", order_id: null });
+    expect((await link(FAX_1)).status).toBe(200);
+    expect((await fax(h.pool, FAX_1))!).toMatchObject({ status: "matched", order_id: O1, match_result: "manual" });
+    // The real IRS fax arrives later, and is stored unmatched too.
     await h.send(event("fax.received", { fax_id: FAX_2 }));
     await h.flush();
-    expect((await fax(h.pool, FAX_2))!).toMatchObject({ status: "unmatched", match_result: "no_candidates" });
+    expect((await fax(h.pool, FAX_2))!).toMatchObject({ status: "unmatched", match_result: "awaiting_approval" });
 
-    const link = (faxId: string) => op(h, `/api/ein-faxes/${faxId}/link`, { method: "POST", body: JSON.stringify({ order_id: O1, linked_by: "Test Operator" }) });
     const unlink = (faxId: string, key: string | null = OPERATOR_KEY) =>
       op(h, `/api/ein-faxes/${faxId}/unlink`, { method: "POST", body: JSON.stringify({ unlinked_by: "Test Operator" }) }, key);
     const refused = await link(FAX_2);
@@ -1105,6 +1111,8 @@ describe("operator routes: list, link by hand, read the PDF", () => {
     await addOrder(h.pool, O1, "awaiting_ein");
     await h.send(event("fax.received"));
     await h.flush();
+    const linked = await op(h, `/api/ein-faxes/${FAX_1}/link`, { method: "POST", body: JSON.stringify({ order_id: O1 }) });
+    expect(linked.status).toBe(200);
     await h.pool.query(`UPDATE orders SET ss4_status = 'signed' WHERE order_id = $1`, [O1]);
     const res = await op(h, `/api/ein-faxes/${FAX_1}/unlink`, { method: "POST", body: "{}" });
     expect(res.status).toBe(409);

@@ -49,8 +49,9 @@ CREATE INDEX IF NOT EXISTS idx_telnyx_fax_events_fax ON telnyx_fax_events (fax_i
 --   media_processing   fax.media.processing.started seen
 --   pending_download   fax.received seen, PDF not stored yet (the sweeper retries)
 --   download_failed    gave up after the retry limit; Damian was alerted once
---   matched            PDF stored and linked to exactly one order (auto or by hand)
---   unmatched          PDF stored; zero or several orders awaited an EIN
+--   matched            PDF stored and linked to one order, by hand (Damian's approval)
+--   unmatched          PDF stored, not linked: every complete fax lands here and
+--                      waits for Damian's approval (nothing links automatically)
 --   partial            PDF stored, but Telnyx flagged partial_content (or also sent
 --                      fax.failed for it): check by hand
 --   failed             fax.failed: the fax never arrived complete
@@ -73,8 +74,8 @@ CREATE TABLE IF NOT EXISTS ein_faxes (
   sha256                  text,
   stored_at               timestamptz,
 
-  -- Matching. match_result: 'matched' | 'no_candidates' | 'several_candidates'
-  -- | 'claimed_concurrently' | 'partial_not_matched' | 'failed_not_matched'
+  -- Matching. match_result: 'awaiting_approval' (stored, waiting for Damian)
+  -- | 'partial_not_matched' | 'failed_not_matched'
   -- | 'manual' (linked by hand) | 'unlinked' (a wrong link undone by hand;
   -- unlinked_from_order_id keeps the order it was taken off). linked_by /
   -- linked_at record who made the last manual link or unlink, and when.

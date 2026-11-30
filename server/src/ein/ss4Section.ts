@@ -337,8 +337,8 @@ export async function runSs4AssemblyOnce(
 }
 
 /**
- * Migration 0044: an IRS fax was linked to this order (automatically, when it was
- * the only order awaiting an EIN, or by hand). Moves awaiting_ein to
+ * Migration 0044: an IRS fax was linked to this order, by hand (no fax is ever
+ * linked automatically). Moves awaiting_ein to
  * ein_fax_received with a history entry of the usual shape. Only an order in
  * awaiting_ein moves; the UPDATE re-checks that, so a concurrent link cannot move
  * it twice. Call it inside the transaction that links the fax, after locking the

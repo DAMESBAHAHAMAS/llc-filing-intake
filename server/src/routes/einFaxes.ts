@@ -27,7 +27,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  *        -> 200 { fax_id, order_id, status: "matched" }
  *   POST /api/ein-faxes/:faxId/unlink { unlinked_by? }
  *        -> 200 { fax_id, order_id, status: "unmatched", order_ss4_status: "awaiting_ein" }
- *        undoes a wrong link (automatic or by hand); then link the right fax
+ *        undoes a wrong link; then link the right fax
  *   GET  /api/ein-faxes/:faxId/pdf
  *        -> 200 application/pdf (attachment, no-store)
  *

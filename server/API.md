@@ -350,24 +350,25 @@ Events:
   dropped and never matched; the same happens when `fax.received` arrives after
   `fax.failed`.
 
-**Matching.** The IRS reply carries no order number, so: the candidates are the orders
-whose SS-4 status is `awaiting_ein`. Exactly one: the fax is linked to it and the order
-moves to `ein_fax_received` ("EIN fax received, check"), with an `ss4_status_history` entry.
-Zero or several: the fax is `unmatched`, for Damian to link by hand (below). The candidate
-rows are locked, so two faxes cannot both claim one order (should the one candidate still
-move between the lock and the update, the fax is `unmatched` with `match_result`
-`claimed_concurrently`). Any fax that reaches the line is matched when exactly one order
-waits, junk included: a wrong match is undone with the unlink route below.
+**No automatic linking.** The IRS reply carries no order number, and nothing links a fax
+to an order without Damian's approval (his decision, 30 Nov 2026). Every complete fax is
+stored `unmatched` with `match_result` `awaiting_approval`, however many orders are
+awaiting an EIN; that number is recorded in `match_candidates` and shown in the alert, for
+information only. Damian approves a fax for an order with the link route below: the order
+moves to `ein_fax_received` ("EIN fax received, check") with an `ss4_status_history` entry.
+A wrong link is undone with the unlink route. Proposing a match (reading the fax and
+comparing it to the waiting orders) is a separate, later change, and it will only propose.
 
 **Nothing in this service moves an order into `awaiting_ein` yet**: the outbound fax step
 (not built) will. The only exception is the unlink route, which puts back an order that
-was already waiting. Until then every received fax is `unmatched`.
+was already waiting.
 
 `awaiting_ein` and `ein_fax_received` come after `signed` and are just as final: the SS-4
 assembly never re-assembles, downgrades or withdraws them, and no ID check can be recorded
 on them.
 
-**Alerts** (no fax content, EIN, from-number or link): matched to order X; unmatched;
+**Alerts** (no fax content, EIN, from-number or link): awaiting your approval; linked to
+order X (approved);
 partial, check manually; failed (Telnyx reason code); could not be downloaded; never
 finished arriving; event not recorded; Telnyx copy not deleted (no `TELNYX_API_KEY`, or
 the delete failed 5 times). A fax is marked alerted only once `sendOpsAlert` reports the
@@ -397,8 +398,8 @@ and the copy at Telnyx is not deleted (alerted once per fax).
   "partial_content", "received_at", "stored", "byte_size", "order_id", "match_result",
   "match_candidates", "unlinked_from_order_id", "failure_reason", "download_attempts",
   "last_download_error", "telnyx_deleted", "alerted", "created_at" }] }`. Metadata only:
-  never the PDF, never the from/to numbers. `match_result` is one of `matched`,
-  `no_candidates`, `several_candidates`, `claimed_concurrently`, `partial_not_matched`,
+  never the PDF, never the from/to numbers. `match_result` is one of
+  `awaiting_approval`, `partial_not_matched`,
   `failed_not_matched`, `manual`, `unlinked`.
 - `POST /api/ein-faxes/:faxId/link` `{ "order_id": "<uuid>", "linked_by"?: "Damian" }` →
   `200 { "fax_id", "order_id", "status": "matched" }`. Only a stored `unmatched` or
@@ -407,8 +408,7 @@ and the copy at Telnyx is not deleted (alerted once per fax).
   order_not_awaiting_ein`, `400` for a malformed id.
 - `POST /api/ein-faxes/:faxId/unlink` `{ "unlinked_by"?: "Damian" }` → `200 { "fax_id",
   "order_id", "status": "unmatched", "order_ss4_status": "awaiting_ein" }`. Undoes a wrong
-  link, automatic or by hand (for example a junk fax that reached the line first and was
-  matched to the only waiting order). In one transaction: the fax goes back to `unmatched`
+  link made by hand (for example a junk fax approved for the wrong order). In one transaction: the fax goes back to `unmatched`
   (`match_result` `unlinked`, `unlinked_from_order_id` set, PDF kept) and the order goes back
   from `ein_fax_received` to `awaiting_ein` with an `ss4_status_history` entry. Then link the
   right fax with `/link`. Only a `matched` fax, and only while its order is still in

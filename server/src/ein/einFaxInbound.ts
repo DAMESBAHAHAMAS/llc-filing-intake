@@ -5,8 +5,9 @@
  * then calls recordWebhookEvent, which de-duplicates by the Telnyx event id and
  * records the fax's status in one transaction. After the 200 is sent, the route
  * runs the follow-up (runFollowUp): for fax.received, download the PDF, store it
- * in ein_faxes, link it to the order awaiting an EIN when exactly one does, alert
- * Damian, then delete the fax at Telnyx. runEinFaxSweepOnce (index.ts) retries a
+ * in ein_faxes as unmatched, alert Damian, then delete the fax at Telnyx. No fax
+ * is ever linked to an order automatically (Damian, 30 Nov 2026): every stored
+ * fax waits for Damian's approval, given today through the operator link route. runEinFaxSweepOnce (index.ts) retries a
  * download that did not finish, always asking Telnyx for a fresh link first, and
  * finishes any follow-up the process did not (next_followup_at): an alert not
  * delivered, a Telnyx delete not done, a fax that never finished arriving. Each
@@ -361,7 +362,7 @@ export async function processPendingDownload(
     return "retry_later";
   }
 
-  const stored = await storeAndMatch(deps, faxId, pdf);
+  const stored = await storeFax(deps, faxId, pdf);
   if (!stored) return "already_stored";
   logFax({ fax_id: faxId, status: stored.status, page_count: stored.pageCount, match: stored.match });
   // The store committed with next_followup_at set: if this process stops now, the
@@ -400,24 +401,27 @@ async function giveUp(deps: EinFaxDeps, faxId: string, attempts: number, code: s
 }
 
 interface Stored {
-  status: "matched" | "unmatched" | "partial";
+  status: "unmatched" | "partial";
   match: string;
-  orderId: string | null;
   candidates: number | null;
   pageCount: number | null;
 }
 
-/** The candidate orders, locked so two faxes (or a fax and a manual link) cannot both claim one. */
-export const EIN_FAX_CANDIDATES_SQL = `SELECT order_id FROM orders WHERE ss4_status = 'awaiting_ein' ORDER BY order_id FOR UPDATE`;
+/**
+ * How many orders are awaiting an EIN when a fax is stored. Information for the
+ * alert only: it never picks an order, and nothing is linked from it.
+ */
+export const EIN_FAX_WAITING_COUNT_SQL = `SELECT count(*)::int AS n FROM orders WHERE ss4_status = 'awaiting_ein'`;
 
 /**
- * Stores the PDF and matches it, in one transaction. The candidate orders
- * (ss4_status = 'awaiting_ein') are locked, so two faxes cannot both claim one
- * order: the second waits, then no longer sees it as a candidate. Should the
- * one candidate still have moved between the lock and the update, the fax is
- * left unmatched with match_result 'claimed_concurrently'.
+ * Stores the PDF, in one transaction, and never links it to an order (Damian,
+ * 30 Nov 2026): a complete fax is stored as unmatched with match_result
+ * 'awaiting_approval'; a partial or failed one as partial. Every stored fax
+ * waits for Damian's approval, given through POST /api/ein-faxes/:faxId/link.
+ * Proposing a match is a separate step (the matching PR), and even that only
+ * proposes.
  */
-async function storeAndMatch(deps: EinFaxDeps, faxId: string, pdf: Buffer): Promise<Stored | null> {
+async function storeFax(deps: EinFaxDeps, faxId: string, pdf: Buffer): Promise<Stored | null> {
   const now = deps.now();
   const client = await deps.db.connect();
   try {
@@ -435,31 +439,20 @@ async function storeAndMatch(deps: EinFaxDeps, faxId: string, pdf: Buffer): Prom
       out = {
         status: "partial",
         match: fax.partial_content ? "partial_not_matched" : "failed_not_matched",
-        orderId: null,
         candidates: null,
         pageCount: fax.page_count,
       };
     } else {
-      const c = await client.query(EIN_FAX_CANDIDATES_SQL);
-      const ids = c.rows.map((r: { order_id: string }) => r.order_id);
-      if (ids.length === 1 && (await markEinFaxReceived(client, ids[0], { now }))) {
-        out = { status: "matched", match: "matched", orderId: ids[0], candidates: 1, pageCount: fax.page_count };
-      } else {
-        out = {
-          status: "unmatched",
-          match: ids.length > 1 ? "several_candidates" : ids.length === 1 ? "claimed_concurrently" : "no_candidates",
-          orderId: null,
-          candidates: ids.length,
-          pageCount: fax.page_count,
-        };
-      }
+      // Counted for the alert only. No order is locked, chosen or changed here.
+      const c = await client.query(EIN_FAX_WAITING_COUNT_SQL);
+      out = { status: "unmatched", match: "awaiting_approval", candidates: Number(c.rows[0]?.n ?? 0), pageCount: fax.page_count };
     }
     await client.query(
       `UPDATE ein_faxes
           SET status = $2, pdf_bytes = $3, byte_size = $4, sha256 = $5, storage_path = $6, stored_at = $7,
-              order_id = $8, match_result = $9, match_candidates = $10, last_download_error = NULL,
+              order_id = NULL, match_result = $8, match_candidates = $9, last_download_error = NULL,
               next_attempt_at = NULL, updated_at = $7,
-              alerted_at = NULL, alert_attempts = 0, delete_attempts = 0, next_followup_at = $11
+              alerted_at = NULL, alert_attempts = 0, delete_attempts = 0, next_followup_at = $10
         WHERE fax_id = $1`,
       [
         faxId,
@@ -469,7 +462,6 @@ async function storeAndMatch(deps: EinFaxDeps, faxId: string, pdf: Buffer): Prom
         createHash("sha256").update(pdf).digest("hex"),
         `ein_faxes/${faxId}`,
         now.toISOString(),
-        out.orderId,
         out.match,
         out.candidates,
         new Date(now.getTime() + FIRST_ATTEMPT_GRACE_MS).toISOString(),
@@ -519,12 +511,11 @@ function alertFor(faxId: string, r: FollowRow): { subject: string; body: string 
   const pages = r.page_count === null ? "unknown number of pages" : `${r.page_count} page${Number(r.page_count) === 1 ? "" : "s"}`;
   switch (r.status) {
     case "matched": {
-      const how =
-        r.match_result === "manual" ? `was linked by hand to order ${r.order_id}` : `was linked to order ${r.order_id}, the only order awaiting an EIN`;
+      // Only ever reached through the operator link route: nothing links automatically.
       return {
-        subject: `EIN fax received: matched to order ${r.order_id}`,
+        subject: `EIN fax received: linked to order ${r.order_id} (approved)`,
         body: [
-          `An IRS fax arrived on the EIN fax line (fax ${faxId}, ${pages}) and ${how}.`,
+          `The fax from the EIN fax line (fax ${faxId}, ${pages}) was linked by hand to order ${r.order_id}.`,
           `The order's SS-4 status is now "EIN fax received, check".`,
           `If this is not the IRS reply for that order, unlink it with POST /api/ein-faxes/${faxId}/unlink (operator key): the order goes back to "awaiting EIN".`,
           HOW_TO_READ(faxId),
@@ -538,24 +529,24 @@ function alertFor(faxId: string, r: FollowRow): { subject: string; body: string 
           r.match_result === "failed_not_matched"
             ? `A fax arrived on the EIN fax line (fax ${faxId}, ${pages}) but Telnyx also reported it failed (${r.failure_reason ?? "no reason given"}).`
             : `A fax arrived on the EIN fax line (fax ${faxId}, ${pages}) but Telnyx marked it as only partly received.`,
-          "It was stored and NOT linked to any order. Check it by hand; link it with POST /api/ein-faxes/:faxId/link if it is an EIN reply.",
+          "It was stored and NOT linked to any order. Check it by hand; to approve it as the EIN reply for an order, link it with POST /api/ein-faxes/:faxId/link { order_id } (operator key).",
           HOW_TO_READ(faxId),
         ].join("\n"),
       };
     case "unmatched": {
+      const waiting =
+        r.match_candidates === null || r.match_candidates === undefined
+          ? ""
+          : ` Orders awaiting an EIN when it was stored: ${r.match_candidates}.`;
       const why =
-        r.match_result === "several_candidates"
-          ? `${r.match_candidates} orders are awaiting an EIN`
-          : r.match_result === "claimed_concurrently"
-            ? "the only order awaiting an EIN was claimed by another fax at the same moment"
-            : r.match_result === "unlinked"
-              ? "it was unlinked by hand"
-              : "no order is awaiting an EIN";
+        r.match_result === "unlinked"
+          ? "it was unlinked by hand"
+          : `no fax is linked to an order without your approval.${waiting}`;
       return {
-        subject: "EIN fax received: unmatched",
+        subject: "EIN fax received: awaiting your approval",
         body: [
-          `A fax arrived on the EIN fax line (fax ${faxId}, ${pages}) and was not linked: ${why}.`,
-          "Link it by hand with POST /api/ein-faxes/:faxId/link { order_id } (operator key).",
+          `A fax arrived on the EIN fax line (fax ${faxId}, ${pages}) and was stored, not linked: ${why}`,
+          "To approve it as the EIN reply for an order, link it with POST /api/ein-faxes/:faxId/link { order_id } (operator key).",
           HOW_TO_READ(faxId),
         ].join("\n"),
       };
@@ -919,8 +910,8 @@ export type UnlinkResult =
   | { ok: false; error: "fax_not_found" | "fax_not_linked" | "order_not_ein_fax_received"; detail?: string };
 
 /**
- * Undoes a wrong link, automatic or by hand (a junk or misdialed fax reached the
- * line first and was matched to the one order awaiting an EIN). In one
+ * Undoes a wrong link made by hand (for example a junk or misdialed fax approved
+ * for the wrong order). In one
  * transaction, with the fax and the order locked: the fax goes back to
  * 'unmatched' (match_result 'unlinked', unlinked_from_order_id kept, the PDF
  * kept) and the order goes back from ein_fax_received to awaiting_ein with a
