@@ -17,8 +17,9 @@
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS ss4_answers jsonb;
 
 -- collecting -> waiting_on_id_check -> ready_to_sign -> signed. NULL: no SS-4 section.
+-- The CHECK is named so later migrations (0044) can drop and re-create it by name.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS ss4_status text
-  CHECK (ss4_status IS NULL OR ss4_status IN ('collecting', 'waiting_on_id_check', 'ready_to_sign', 'signed'));
+  CONSTRAINT orders_ss4_status_check CHECK (ss4_status IS NULL OR ss4_status IN ('collecting', 'waiting_on_id_check', 'ready_to_sign', 'signed'));
 
 -- Why the order is not ready to sign yet (JSON array of plain-language reasons).
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS ss4_blockers jsonb;
