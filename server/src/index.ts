@@ -17,6 +17,10 @@ import { einOnboardingRouter } from "./routes/einOnboarding.js";
 import { postFilingInterestsRouter } from "./routes/postFilingInterests.js";
 import { einDesigneeRouter } from "./routes/einDesignee.js";
 import { formationDocumentsRouter } from "./routes/formationDocuments.js";
+import { defaultEinFaxDeps, mountTelnyxFaxWebhook } from "./routes/webhooksTelnyxFax.js";
+import { createEinFaxesRouter } from "./routes/einFaxes.js";
+import { telnyxFaxConfig, telnyxFaxStartupMessages, telnyxFaxSweepIntervalMs } from "./telnyx/config.js";
+import { isMissingFaxTables, runEinFaxSweepOnce } from "./ein/einFaxInbound.js";
 import { defaultOaDeps, isMissingTable, runOperatingAgreementJobOnce } from "./formation/operatingAgreementJob.js";
 import { defaultPostFilingDeps, runPostFilingSyncOnce } from "./postFiling/interests.js";
 import { defaultEinPortalDeps, runEinPortalInvitesOnce, runEinPortalSweepOnce } from "./ein/portalJobs.js";
@@ -57,6 +61,22 @@ app.use(corsMiddleware);
 app.use("/api/webhooks/stripe", express.raw({ type: "application/json" }));
 app.use(stripeWebhookRouter);
 
+// A6Y2-T195: the Telnyx EIN fax webhook, same rule as Stripe's: the Ed25519
+// signature covers the RAW bytes, so express.raw() is scoped to this one path
+// (no /api prefix: it is the URL set on the Telnyx Fax Application) and comes
+// before the global express.json(). Every content type is read raw, so a
+// request is never parsed and re-serialized before verification. A missing or
+// unreadable TELNYX_PUBLIC_KEY (or connection id / number) does not stop the
+// service: it is reported here at startup and the route answers 503.
+const telnyxFax = telnyxFaxConfig();
+{
+  const { error, warning } = telnyxFaxStartupMessages(telnyxFax);
+  if (error) console.error(error);
+  if (warning) console.warn(warning);
+}
+const einFaxDeps = defaultEinFaxDeps(telnyxFax);
+mountTelnyxFaxWebhook(app, { config: telnyxFax, fax: einFaxDeps });
+
 app.use(express.json());
 
 // Per-IP limits (429) and the Turnstile bot check on the public funnel
@@ -77,6 +97,7 @@ app.use(einOnboardingRouter);
 app.use(postFilingInterestsRouter);
 app.use(einDesigneeRouter);
 app.use(formationDocumentsRouter);
+app.use(createEinFaxesRouter());
 
 const port = Number(process.env.PORT ?? 3000);
 app.listen(port, () => {
@@ -285,4 +306,40 @@ if (oaJobIntervalMs > 0) {
         oaJobRunning = false;
       });
   }, oaJobIntervalMs);
+}
+
+/**
+ * A6Y2-T195: retries IRS EIN faxes whose PDF was not stored yet (the process
+ * stopped after acknowledging the webhook, or a download failed). Each retry
+ * asks Telnyx for a fresh link (the webhook's link is never stored); attempts are
+ * bounded and Damian is alerted once when a fax cannot be fetched
+ * (ein/einFaxInbound.ts). It also finishes follow-ups left undone: an alert not
+ * delivered, a Telnyx delete not done, a fax that never finished arriving.
+ * Every 60 seconds by default; TELNYX_FAX_SWEEP_INTERVAL_MS=0 disables (an
+ * unreadable value falls back to 60000). Before migration 0044 is applied it
+ * logs once and does nothing.
+ */
+const faxSweepIntervalMs = telnyxFaxSweepIntervalMs();
+let faxSweepRunning = false;
+let faxSweepMissingLogged = false;
+if (faxSweepIntervalMs > 0) {
+  setInterval(() => {
+    if (faxSweepRunning) return;
+    faxSweepRunning = true;
+    runEinFaxSweepOnce(einFaxDeps)
+      .then((r) => {
+        if (r.checked > 0 || r.followedUp > 0) console.log("[telnyx fax sweep]", JSON.stringify(r));
+      })
+      .catch((err) => {
+        if (isMissingFaxTables(err)) {
+          if (!faxSweepMissingLogged) console.log("[telnyx fax sweep] migration 0044 not applied; sweeper idle");
+          faxSweepMissingLogged = true;
+          return;
+        }
+        console.error("[telnyx fax sweep] tick failed");
+      })
+      .finally(() => {
+        faxSweepRunning = false;
+      });
+  }, faxSweepIntervalMs);
 }

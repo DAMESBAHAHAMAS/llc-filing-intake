@@ -289,6 +289,144 @@ fax 954-250-6689, our Telnyx fax line (30 Nov 2026). Both are set in
 `src/ein/ss4StandardAnswers.ts`. Still open with Damian: whether a Form 2848 is needed
 instead (O22).
 
+## IRS EIN fax (Telnyx), incoming side (A6Y2-T195)
+
+The IRS faxes the EIN back to our Telnyx fax line **+19542506689** (Fax Application "DK
+EIN Fax", inbound file type PDF). This service verifies each Telnyx webhook, stores the
+fax PDF privately, links it to the waiting order when it safely can, and alerts Damian
+(`sendOpsAlert`: Cliq, else email, else logs). Nothing is sent to the IRS or to a client,
+and **nothing reads the EIN off the page**: a person opens the PDF and checks it.
+
+Needs migration **0044** (`ein_faxes`, `telnyx_fax_events`, and two more SS-4 statuses).
+Migrations are applied by hand (Render does not run them).
+
+### `POST /webhooks/telnyx-fax`
+
+Telnyx-only (not called by the frontend). **No `/api` prefix**: this is the URL set on the
+Fax Application, `https://llc-data-spine.onrender.com/webhooks/telnyx-fax`. The raw body
+is read on this path only (`index.ts`), before `express.json()`.
+
+1. **Configuration.** `TELNYX_PUBLIC_KEY`, `TELNYX_FAX_CONNECTION_ID` and
+   `TELNYX_FAX_FROM_NUMBER` are required. If one is missing or unreadable the service still
+   starts (checkout and Stripe keep working), logs `[telnyx fax] STARTUP ERROR: …` naming
+   the variable, and this route answers **`503`** to every request. No unsigned request is
+   ever accepted.
+2. **Signature**, before anything else: Ed25519 over `"{telnyx-timestamp}|{raw body}"`,
+   headers `telnyx-signature-ed25519` (base64, 64 bytes) and `telnyx-timestamp` (unix
+   seconds), verified with `TELNYX_PUBLIC_KEY` (base64 of the raw 32-byte key as the
+   Telnyx portal shows it; base64 DER or PEM also accepted). Missing header, bad signature,
+   or a timestamp more than 5 minutes from server time: **`401`**, nothing processed.
+3. **Ours only.** `payload.connection_id` must equal `TELNYX_FAX_CONNECTION_ID` and
+   `payload.to` must equal `TELNYX_FAX_FROM_NUMBER`; otherwise it is logged as a "foreign
+   event" and answered `200 { "received": true, "ignored": "foreign_event" }` (so Telnyx
+   stops retrying); nothing is stored. Note for the outbound step: outbound fax events on
+   the same Fax Application have the IRS number as `to`, so today they are "foreign".
+4. **De-duplicated** by the Telnyx event id (`data.id`, `telnyx_fax_events`): a repeat is
+   answered `200 { "received": true, "duplicate": true }` and ignored. Only the event type,
+   fax id and times are kept, never the payload.
+5. **Replies `200` at once.** The download, storage, matching, alert and Telnyx delete
+   run after the response. `500` only if the database write fails (Telnyx retries); Damian
+   is then alerted ("EIN fax webhook: event not recorded", at most once per 15 minutes per
+   process, naming migration 0044 when its tables are missing). `400` for a signed body
+   that is not a readable event.
+
+Events:
+- `fax.receiving.started`, `fax.media.processing.started`: the fax id and status are
+  recorded (status only moves forward). A fax still in either state 15 minutes after its
+  last event is alerted once ("EIN fax never finished arriving").
+- `fax.received`: the PDF is downloaded from `payload.media_url` at once (https only, no
+  auth header, at most 25 MB, must start with `%PDF`, 30 s timeout). The link is never
+  stored. If it expired, `POST /v2/faxes/{id}/actions/refresh` is called with
+  `TELNYX_API_KEY`, the fresh link is read from `GET /v2/faxes/{id}`, and the download is
+  retried once. The PDF is stored in `ein_faxes.pdf_bytes` (Postgres, RLS on, no public URL;
+  "storage path" `ein_faxes/<fax_id>`, with byte size and SHA-256), with from, to,
+  page_count, partial_content and the received time. `partial_content: true` is stored as
+  **partial, check manually**, alerted, and never matched. After the PDF is stored the fax
+  is deleted at Telnyx (`DELETE /v2/faxes/{id}`); a failed delete is logged with its status
+  code and recorded, and processing carries on.
+- `fax.failed`: the `failure_reason` code is recorded and alerted. If the fax's PDF is
+  already being downloaded (a `fax.received` came first), the download carries on and the
+  PDF is stored as **partial, check manually** (`match_result` `failed_not_matched`), never
+  dropped and never matched; the same happens when `fax.received` arrives after
+  `fax.failed`.
+
+**Matching.** The IRS reply carries no order number, so: the candidates are the orders
+whose SS-4 status is `awaiting_ein`. Exactly one: the fax is linked to it and the order
+moves to `ein_fax_received` ("EIN fax received, check"), with an `ss4_status_history` entry.
+Zero or several: the fax is `unmatched`, for Damian to link by hand (below). The candidate
+rows are locked, so two faxes cannot both claim one order (should the one candidate still
+move between the lock and the update, the fax is `unmatched` with `match_result`
+`claimed_concurrently`). Any fax that reaches the line is matched when exactly one order
+waits, junk included: a wrong match is undone with the unlink route below.
+
+**Nothing in this service moves an order into `awaiting_ein` yet**: the outbound fax step
+(not built) will. The only exception is the unlink route, which puts back an order that
+was already waiting. Until then every received fax is `unmatched`.
+
+`awaiting_ein` and `ein_fax_received` come after `signed` and are just as final: the SS-4
+assembly never re-assembles, downgrades or withdraws them, and no ID check can be recorded
+on them.
+
+**Alerts** (no fax content, EIN, from-number or link): matched to order X; unmatched;
+partial, check manually; failed (Telnyx reason code); could not be downloaded; never
+finished arriving; event not recorded; Telnyx copy not deleted (no `TELNYX_API_KEY`, or
+the delete failed 5 times). A fax is marked alerted only once `sendOpsAlert` reports the
+alert delivered; an undelivered alert is retried up to 5 times.
+
+**Retries.** If the process stops between the `200` and the download, or a download fails,
+an in-process sweeper (every `TELNYX_FAX_SWEEP_INTERVAL_MS`, default 60000; `0` disables;
+an unreadable value falls back to 60000) retries faxes still waiting for their PDF, always
+asking Telnyx for a fresh link first (so it needs `TELNYX_API_KEY`). At most 5 attempts per
+fax with growing waits; then the fax is `download_failed`, is left at Telnyx, and Damian is
+alerted once. The same sweeper finishes any follow-up the process did not
+(`ein_faxes.next_followup_at`): an alert not yet delivered, a Telnyx delete not yet done
+(at most 5 attempts, a `404` counts as deleted), the "never finished arriving" check. A
+failed alert never skips the delete. Copies kept at Telnyx for want of `TELNYX_API_KEY` are
+deleted by the sweeper once the key is set.
+
+**Without `TELNYX_API_KEY`** the PDF is still stored, but expired links cannot be refreshed
+and the copy at Telnyx is not deleted (alerted once per fax).
+
+### Operator routes (header `x-operator-key` = `OPERATOR_API_KEY`; `401` without it)
+
+`503 { "error": "migration_0044_not_applied" }` until 0044 is applied.
+
+- `GET /api/ein-faxes[?status=unmatched,partial,failed,download_failed]` (that list is the
+  default; any of `receiving, media_processing, pending_download, download_failed, matched,
+  unmatched, partial, failed`) → `{ "faxes": [{ "fax_id", "status", "page_count",
+  "partial_content", "received_at", "stored", "byte_size", "order_id", "match_result",
+  "match_candidates", "unlinked_from_order_id", "failure_reason", "download_attempts",
+  "last_download_error", "telnyx_deleted", "alerted", "created_at" }] }`. Metadata only:
+  never the PDF, never the from/to numbers. `match_result` is one of `matched`,
+  `no_candidates`, `several_candidates`, `claimed_concurrently`, `partial_not_matched`,
+  `failed_not_matched`, `manual`, `unlinked`.
+- `POST /api/ein-faxes/:faxId/link` `{ "order_id": "<uuid>", "linked_by"?: "Damian" }` →
+  `200 { "fax_id", "order_id", "status": "matched" }`. Only a stored `unmatched` or
+  `partial` fax, and only an order in `awaiting_ein`; the order moves to
+  `ein_fax_received`. `404 fax_not_found | order_not_found`, `409 fax_not_linkable |
+  order_not_awaiting_ein`, `400` for a malformed id.
+- `POST /api/ein-faxes/:faxId/unlink` `{ "unlinked_by"?: "Damian" }` → `200 { "fax_id",
+  "order_id", "status": "unmatched", "order_ss4_status": "awaiting_ein" }`. Undoes a wrong
+  link, automatic or by hand (for example a junk fax that reached the line first and was
+  matched to the only waiting order). In one transaction: the fax goes back to `unmatched`
+  (`match_result` `unlinked`, `unlinked_from_order_id` set, PDF kept) and the order goes back
+  from `ein_fax_received` to `awaiting_ein` with an `ss4_status_history` entry. Then link the
+  right fax with `/link`. Only a `matched` fax, and only while its order is still in
+  `ein_fax_received`. `404 fax_not_found`, `409 fax_not_linked |
+  order_not_ein_fax_received`.
+- `GET /api/ein-faxes/:faxId/pdf` → the stored PDF (`application/pdf`, attachment,
+  `Cache-Control: no-store`), so Damian can read the EIN. `404` when none is stored.
+
+### Settings (Render; names in `.env.example`)
+
+| Variable | |
+|---|---|
+| `TELNYX_PUBLIC_KEY` | Verifies signatures. Required. |
+| `TELNYX_API_KEY` | Secret. Refreshes expired links, deletes faxes at Telnyx. |
+| `TELNYX_FAX_CONNECTION_ID` | `3104407973175231735` (not a secret). Required. |
+| `TELNYX_FAX_FROM_NUMBER` | `+19542506689`. Required. |
+| `TELNYX_FAX_SWEEP_INTERVAL_MS` | New. Sweeper interval, default `60000`; `0` disables. |
+
 ## Registered agent (Path B — customer's own RA)
 
 Path A (house RA) needs **none of these endpoints** — the server always
