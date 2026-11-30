@@ -21,6 +21,7 @@ import { defaultOaDeps, isMissingTable, runOperatingAgreementJobOnce } from "./f
 import { defaultPostFilingDeps, runPostFilingSyncOnce } from "./postFiling/interests.js";
 import { defaultEinPortalDeps, runEinPortalInvitesOnce, runEinPortalSweepOnce } from "./ein/portalJobs.js";
 import { einPortalConfig, einPortalConfigIssues } from "./ein/onboarding.js";
+import { runSs4AssemblyOnce, ss4AssemblyEnabled } from "./ein/ss4Section.js";
 import { sendOpsAlert } from "./ops/alerts.js";
 import { runScorecardTick } from "./scorecard/service.js";
 import { realScorecardSender } from "./scorecard/sender.js";
@@ -211,6 +212,27 @@ if (einSweepIntervalMs > 0) {
         console.error("[ein portal sweep] tick failed", err);
       });
   }, einSweepIntervalMs);
+}
+
+/**
+ * A6Y2-T195 step one: assembles the SS-4 section (the 33 answers, the gates and
+ * the status) on every held or paid order that carries the EIN service
+ * (ein/ss4Section.ts). Does nothing unless SS4_ASSEMBLY_ENABLED=true; needs
+ * migration 0043. Every 10 minutes by default; SS4_ASSEMBLY_INTERVAL_MS=0
+ * disables. Logs counts only, never an answer.
+ */
+const ss4AssemblyIntervalMs = Number(process.env.SS4_ASSEMBLY_INTERVAL_MS ?? 10 * 60_000);
+if (ss4AssemblyIntervalMs > 0 && ss4AssemblyEnabled()) {
+  setInterval(() => {
+    runSs4AssemblyOnce(pool)
+      .then((r) => {
+        if (r.statusChanges > 0 || r.conflicts > 0) console.log("[ss4 assembly]", { ...r });
+      })
+      .catch((err) => {
+        console.error("[ss4 assembly] tick failed", err instanceof Error ? err.message : String(err));
+      });
+  }, ss4AssemblyIntervalMs);
+  console.log(`SS-4 assembly running every ${ss4AssemblyIntervalMs}ms`);
 }
 
 /**

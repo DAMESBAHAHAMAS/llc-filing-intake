@@ -44,6 +44,24 @@ export interface FilingSessionRecord {
 
   /** T144 D9: e-signature audit record (src/filing/esignature.ts). Optional: older sessions have none. */
   esignature?: ESignatureRecord;
+
+  // ── Read by the SS-4 section (A6Y2-T195, ein/ss4Answers.ts). All optional. ──
+  /** T144 D10: "Member-Managed" or "Manager-Managed" (the website already sends it). */
+  management_structure?: string;
+  /** T144 D10: "Single" or "Multiple" for a member-managed LLC, else "" (the website already sends it). */
+  member_count?: string;
+  /** Pre-survey "Where are you based?": florida, us_other_state or international (SS-4 line 9a). Not sent by the website yet. */
+  founder_location?: string;
+  /** SS-4 lines 4a-4b: the mailing address's country. Not sent by the website yet (it drops mailingCountry). */
+  mailing_country?: string;
+  /** SS-4 line 2, trade name (DBA). Not asked by the interview yet; blank means none. */
+  trade_name?: string;
+  /** SS-4 line 6, county of the principal business, e.g. "Miami-Dade". Not asked by the interview yet. */
+  principal_county?: string;
+  /** SS-4 line 16, what the business does. Not asked by the interview yet. */
+  business_activity?: string;
+  /** SS-4 line 17, principal products or services. Not asked by the interview yet. */
+  products_or_services?: string;
 }
 
 export interface ESignatureRecord {

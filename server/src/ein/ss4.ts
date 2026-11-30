@@ -150,7 +150,7 @@ export function ss4Date(iso: string): string | null {
  * into the form's street line and "City, ST ZIP" line. Returns null when the
  * address does not end in city, state and a 5- or 9-digit ZIP (e.g. foreign).
  */
-const US_STATES: Record<string, string> = {
+export const US_STATES: Record<string, string> = {
   AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut",
   DE: "Delaware", DC: "District of Columbia", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois",
   IN: "Indiana", IA: "Iowa", KS: "Kansas", KY: "Kentucky", LA: "Louisiana", ME: "Maine", MD: "Maryland",

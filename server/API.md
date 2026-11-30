@@ -284,8 +284,10 @@ assignment end is not tracked here), the client IP (`True-Client-IP`, kept only 
 valid IP address; no fallback to the proxy's address), the raw `X-Forwarded-For` chain and
 the user agent. A signature does not prove payment: a held card can later be released, so
 the SS-4 step must check the order again. Not printed on the SS-4 and not copied to Zoho.
-Still open with Damian: the designee's phone and fax for the SS-4, and whether a Form 2848
-is needed instead (O22).
+The SS-4 designee phone and fax are settled (D11): phone 954-667-8447 (28 Nov 2026) and
+fax 954-250-6689, our Telnyx fax line (30 Nov 2026). Both are set in
+`src/ein/ss4StandardAnswers.ts`. Still open with Damian: whether a Form 2848 is needed
+instead (O22).
 
 ## Registered agent (Path B — customer's own RA)
 
