@@ -2,9 +2,9 @@
 --
 -- The IRS faxes the EIN back to our Telnyx fax line (+19542506689, Fax
 -- Application "DK EIN Fax"). ein/einFaxInbound.ts verifies each Telnyx webhook,
--- keeps the fax PDF here (private, in Postgres, like formation_documents), links
--- it to the one order awaiting an EIN when there is exactly one, and alerts
--- Damian. Nothing here sends anything to the IRS or to a client, and nothing
+-- keeps the fax PDF here (private, in Postgres, like formation_documents) as
+-- unmatched, and alerts Damian. No fax is linked to an order automatically:
+-- linking needs Damian's approval (operator link route). Nothing here sends anything to the IRS or to a client, and nothing
 -- reads the EIN off the page: a person does.
 --
 -- Additive except for the orders.ss4_status CHECK, which is dropped and

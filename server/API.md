@@ -324,8 +324,8 @@ is read on this path only (`index.ts`), before `express.json()`.
 4. **De-duplicated** by the Telnyx event id (`data.id`, `telnyx_fax_events`): a repeat is
    answered `200 { "received": true, "duplicate": true }` and ignored. Only the event type,
    fax id and times are kept, never the payload.
-5. **Replies `200` at once.** The download, storage, matching, alert and Telnyx delete
-   run after the response. `500` only if the database write fails (Telnyx retries); Damian
+5. **Replies `200` at once.** The download, storage, alert and Telnyx delete run after
+   the response. `500` only if the database write fails (Telnyx retries); Damian
    is then alerted ("EIN fax webhook: event not recorded", at most once per 15 minutes per
    process, naming migration 0044 when its tables are missing). `400` for a signed body
    that is not a readable event.
@@ -367,9 +367,7 @@ was already waiting.
 assembly never re-assembles, downgrades or withdraws them, and no ID check can be recorded
 on them.
 
-**Alerts** (no fax content, EIN, from-number or link): awaiting your approval; linked to
-order X (approved);
-partial, check manually; failed (Telnyx reason code); could not be downloaded; never
+**Alerts** (no fax content, EIN, from-number or link): awaiting your approval; partial, check manually; failed (Telnyx reason code); could not be downloaded; never
 finished arriving; event not recorded; Telnyx copy not deleted (no `TELNYX_API_KEY`, or
 the delete failed 5 times). A fax is marked alerted only once `sendOpsAlert` reports the
 alert delivered; an undelivered alert is retried up to 5 times.

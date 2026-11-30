@@ -272,7 +272,7 @@ export async function recordWebhookEvent(deps: EinFaxDeps, ev: FaxEvent): Promis
       } else if (fax.status === "pending_download") {
         // Telnyx delivered a PDF link and then (or out of order) a failure. Keep the
         // download going: a PDF that arrives is stored as "partial, check manually"
-        // with this reason, never dropped and never matched (storeAndMatch).
+        // with this reason, never dropped and never linked (storeFax).
         await client.query(`UPDATE ein_faxes SET failure_reason = $2, updated_at = $3 WHERE fax_id = $1`, [ev.faxId, ev.failureReason ?? "other", t]);
         result = "failed_while_downloading";
         status = fax.status;
@@ -315,7 +315,7 @@ export async function runFollowUp(deps: EinFaxDeps, f: FollowUp): Promise<void> 
   }
 }
 
-// ── download, store, match ───────────────────────────────────────────────
+// ── download, store ──────────────────────────────────────────────────────
 
 export type DownloadOutcome = "stored" | "retry_later" | "gave_up" | "not_due" | "already_stored";
 
@@ -511,7 +511,9 @@ function alertFor(faxId: string, r: FollowRow): { subject: string; body: string 
   const pages = r.page_count === null ? "unknown number of pages" : `${r.page_count} page${Number(r.page_count) === 1 ? "" : "s"}`;
   switch (r.status) {
     case "matched": {
-      // Only ever reached through the operator link route: nothing links automatically.
+      // Only through the operator link route (nothing links automatically), and only
+      // when the earlier "awaiting your approval" alert was never delivered: a link
+      // by hand does not send an alert of its own.
       return {
         subject: `EIN fax received: linked to order ${r.order_id} (approved)`,
         body: [
@@ -529,7 +531,7 @@ function alertFor(faxId: string, r: FollowRow): { subject: string; body: string 
           r.match_result === "failed_not_matched"
             ? `A fax arrived on the EIN fax line (fax ${faxId}, ${pages}) but Telnyx also reported it failed (${r.failure_reason ?? "no reason given"}).`
             : `A fax arrived on the EIN fax line (fax ${faxId}, ${pages}) but Telnyx marked it as only partly received.`,
-          "It was stored and NOT linked to any order. Check it by hand; to approve it as the EIN reply for an order, link it with POST /api/ein-faxes/:faxId/link { order_id } (operator key).",
+          `It was stored and NOT linked to any order. Check it by hand; to approve it as the EIN reply for an order, link it with POST /api/ein-faxes/${faxId}/link { order_id } (operator key).`,
           HOW_TO_READ(faxId),
         ].join("\n"),
       };
@@ -540,13 +542,13 @@ function alertFor(faxId: string, r: FollowRow): { subject: string; body: string 
           : ` Orders awaiting an EIN when it was stored: ${r.match_candidates}.`;
       const why =
         r.match_result === "unlinked"
-          ? "it was unlinked by hand"
+          ? "it was unlinked by hand."
           : `no fax is linked to an order without your approval.${waiting}`;
       return {
         subject: "EIN fax received: awaiting your approval",
         body: [
           `A fax arrived on the EIN fax line (fax ${faxId}, ${pages}) and was stored, not linked: ${why}`,
-          "To approve it as the EIN reply for an order, link it with POST /api/ein-faxes/:faxId/link { order_id } (operator key).",
+          `To approve it as the EIN reply for an order, link it with POST /api/ein-faxes/${faxId}/link { order_id } (operator key).`,
           HOW_TO_READ(faxId),
         ].join("\n"),
       };

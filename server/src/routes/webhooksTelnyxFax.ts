@@ -63,7 +63,8 @@ function afterResponse(task: () => Promise<void>): void {
  *        once per 15 minutes), since a fax not recorded has no sweeper behind it
  *        (e.g. migration 0044 not applied yet).
  *
- * The download, storage, match, alert and Telnyx delete run after the 200.
+ * The download, storage, alert and Telnyx delete run after the 200. Nothing links
+ * a fax to an order: that needs Damian's approval (operator link route).
  */
 export function createTelnyxFaxWebhookRouter(deps: RouterDeps = {}): Router {
   const config = deps.config ?? telnyxFaxConfig();
