@@ -24,6 +24,7 @@ import { defaultEinPortalDeps, runEinPortalInvitesOnce, runEinPortalSweepOnce } 
 import { einPortalConfig, einPortalConfigIssues } from "./ein/onboarding.js";
 import { runSs4AssemblyOnce, ss4AssemblyEnabled } from "./ein/ss4Section.js";
 import { sendOpsAlert } from "./ops/alerts.js";
+import { runCheckoutPreflightOnce } from "./ops/checkoutPreflight.js";
 import { runScorecardTick } from "./scorecard/service.js";
 import { realScorecardSender } from "./scorecard/sender.js";
 import { runHoldSweepOnce } from "./fulfillment/holdSweep.js";
@@ -120,6 +121,21 @@ if (fulfillmentPollerIntervalMs > 0) {
     });
   }, fulfillmentPollerIntervalMs);
   console.log(`Fulfillment poller running every ${fulfillmentPollerIntervalMs}ms`);
+}
+
+/**
+ * Checkout preflight (ops/checkoutPreflight.ts): soon after start, then every
+ * 6 hours, checks that Stripe still accepts every price checkout can send, and
+ * alerts a person if not. Read-only. CHECKOUT_PREFLIGHT_INTERVAL_MS=0 disables it.
+ */
+const preflightIntervalMs = Number(process.env.CHECKOUT_PREFLIGHT_INTERVAL_MS ?? 6 * 60 * 60_000);
+if (preflightIntervalMs > 0 && process.env.STRIPE_SECRET_KEY) {
+  const preflight = () =>
+    runCheckoutPreflightOnce(pool).catch((err) => {
+      console.error("[checkout preflight] pass failed", err);
+    });
+  setTimeout(preflight, 15_000);
+  setInterval(preflight, preflightIntervalMs);
 }
 
 /**
