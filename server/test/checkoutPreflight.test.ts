@@ -47,11 +47,16 @@ describe("migration 0045", () => {
   it("keeps every amount the owner decided and moves each offer up exactly one version", () => {
     const cents = Object.fromEntries(lines.map((l) => [l.code, l.cents]));
     expect(cents).toEqual({
-      DIY_STATE_FEE: 12500, DIY_SERVICE_FEE: 900, DIY_CERT_OF_STATUS: 500, DIY_CERTIFIED_COPY_ADDON: 3000,
-      EIN_FILING: 29900, EIN_FILING_EXPRESS: 29900, FASTTRACK: 49900, REGISTERED_AGENT_3YR: 9800, CREDENTIALS_KIT: 8900,
+      EIN_FILING_EXPRESS: 29900, FASTTRACK: 49900, REGISTERED_AGENT_3YR: 9800, CREDENTIALS_KIT: 8900,
     });
-    expect(cents.DIY_STATE_FEE + cents.DIY_SERVICE_FEE + cents.DIY_CERT_OF_STATUS).toBe(13900);
     for (const l of lines) expect(l.to).toBe(l.from + 1);
+  });
+
+  it("only names real live ids", () => {
+    for (const l of lines) {
+      expect(l.price).toMatch(/^price_[A-Za-z0-9]{10,}$/);
+      expect(l.product).toMatch(/^prod_[A-Za-z0-9]{6,}$/);
+    }
   });
 
   it("uses each live Price once and never changes PREMIUM", () => {

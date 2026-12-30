@@ -1,19 +1,12 @@
--- 0045 — Offer Master: point every sellable offer at its live-mode Stripe Price.
+-- 0045 — Offer Master: point the four offers that already have a live-mode Stripe
+-- Price at it.
 --
 -- The active rows still carry the Stripe Prices created while checkout was being
 -- built in test mode. A live key cannot use a test-mode Price, so a live checkout
 -- needs live Prices. No amount, name, inclusion or offer_code changes here.
 --
 -- 0044 is reserved by an open branch (inbound IRS fax), so this file is 0045.
---
--- BEFORE THIS RUNS: five live Prices have to exist first. Each marker below that
--- starts with FILL_ is replaced with the id of a live, one-time USD Price for the
--- amount shown on its line. The migration refuses to run while a marker is left,
--- so applying it early changes nothing.
---
--- PREMIUM is deliberately left alone. Finance-Ready is sold only as the kickoff
--- hold, which charges the three DIY lines; its own Price is never sent to Stripe
--- (offers/financeReadyKickoff.ts, offers/closedOffers.ts).
+-- The other five offers have no live Price yet; 0048 moves them once they do.
 --
 -- "An offer version is a record" (0012): the current versions are retired, and a
 -- copy with the live ids replaces each one. Past orders keep the version and the
@@ -31,11 +24,6 @@ BEGIN
   FOR m IN
     SELECT * FROM (VALUES
       -- offer_code,               from, to,   cents, live product,              live price
-      ('DIY_STATE_FEE',            'v1', 'v2', 12500, 'FILL_PRODUCT_STATE_FEE',      'FILL_PRICE_STATE_FEE'),
-      ('DIY_SERVICE_FEE',          'v2', 'v3',   900, 'FILL_PRODUCT_SERVICE_FEE',    'FILL_PRICE_SERVICE_FEE'),
-      ('DIY_CERT_OF_STATUS',       'v1', 'v2',   500, 'FILL_PRODUCT_CERT_OF_STATUS', 'FILL_PRICE_CERT_OF_STATUS'),
-      ('DIY_CERTIFIED_COPY_ADDON', 'v1', 'v2',  3000, 'FILL_PRODUCT_CERTIFIED_COPY', 'FILL_PRICE_CERTIFIED_COPY'),
-      ('EIN_FILING',               'v1', 'v2', 29900, 'FILL_PRODUCT_EIN_STANDARD',   'FILL_PRICE_EIN_STANDARD'),
       ('EIN_FILING_EXPRESS',       'v2', 'v3', 29900, 'prod_VZutaHVzZ6jIhI',         'price_1UYl43Do01bXdbWSPrIvkZq9'),
       ('FASTTRACK',                'v3', 'v4', 49900, 'prod_VZusSFUmT2BSYj',         'price_1UYl2nDo01bXdbWSsA3cCg50'),
       ('REGISTERED_AGENT_3YR',     'v2', 'v3',  9800, 'prod_VZut4Zog7FWRRM',         'price_1UYl3wDo01bXdbWSyYWsCTyb'),
