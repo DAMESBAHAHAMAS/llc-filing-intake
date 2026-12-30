@@ -4,6 +4,7 @@ import { corsMiddleware } from "./middleware/cors.js";
 import { applyFunnelProtection } from "./middleware/funnelProtection.js";
 import { healthRouter } from "./routes/health.js";
 import { sessionRouter } from "./routes/session.js";
+import { marketingEventsRouter } from "./routes/marketingEvents.js";
 import { checkoutRouter } from "./routes/checkout.js";
 import { stripeWebhookRouter } from "./routes/webhooksStripe.js";
 import { registeredAgentRouter } from "./routes/registeredAgent.js";
@@ -66,6 +67,7 @@ applyFunnelProtection(app);
 
 app.use(healthRouter);
 app.use(sessionRouter);
+app.use(marketingEventsRouter);
 app.use(checkoutRouter);
 app.use(registeredAgentRouter);
 app.use(nameCheckRouter);

@@ -4,6 +4,8 @@ import { pool } from "../db/pool.js";
 import { describeError } from "../db/describeError.js";
 import { stampEsignature } from "../filing/esignature.js";
 import { clientKey } from "../middleware/rateLimit.js";
+import { readAttribution, saveAttribution } from "../marketing/attribution.js";
+import { alertNewLead } from "../marketing/newLeadAlert.js";
 
 export const sessionRouter = Router();
 
@@ -118,15 +120,17 @@ sessionRouter.post("/api/session/stage", async (req, res) => {
     let sessionId = requestedId;
     let previousStage: string | null = null;
     let sessionExists = false;
+    let hadEmail = false;
 
     if (sessionId) {
-      const existing = await client.query<{ current_stage: string | null }>(
-        "SELECT current_stage FROM filing_sessions WHERE filing_session_id = $1 FOR UPDATE",
+      const existing = await client.query<{ current_stage: string | null; email: string | null }>(
+        "SELECT current_stage, email FROM filing_sessions WHERE filing_session_id = $1 FOR UPDATE",
         [sessionId]
       );
       if (existing.rowCount) {
         sessionExists = true;
         previousStage = existing.rows[0].current_stage;
+        hadEmail = Boolean(existing.rows[0].email);
       }
     }
 
@@ -188,7 +192,8 @@ sessionRouter.post("/api/session/stage", async (req, res) => {
         `INSERT INTO filing_events (filing_session_id, event_type, payload)
          VALUES ($1, $2, $3)
          RETURNING id`,
-        [sessionId, stage, JSON.stringify(body)]
+        // The visit source is cleaned and kept on the filing (marketing/attribution.ts), not in the event log.
+        [sessionId, stage, JSON.stringify({ ...body, attribution: undefined })]
       );
       eventId = Number(eventResult.rows[0].id);
 
@@ -219,6 +224,25 @@ sessionRouter.post("/api/session/stage", async (req, res) => {
     }
 
     await client.query("COMMIT");
+
+    // After the filing is safely saved: where it came from, and a note to a
+    // person when an email address appears for the first time. Neither is
+    // awaited, and neither can fail this request.
+    const savedId = sessionId;
+    void saveAttribution(pool, savedId, body.attribution);
+    if (!hadEmail && typeof patch.email === "string" && patch.email.trim()) {
+      const source = readAttribution(body.attribution);
+      alertNewLead({
+        filingSessionId: savedId,
+        fullName: typeof patch.full_name === "string" ? patch.full_name : null,
+        email: patch.email.trim(),
+        companyName: typeof patch.entity_name_primary === "string" ? patch.entity_name_primary : null,
+        source: typeof patch.utm_source === "string" ? patch.utm_source : null,
+        campaign: typeof patch.utm_campaign === "string" ? patch.utm_campaign : null,
+        destination: source?.first_destination,
+        isTest: source?.is_test,
+      }).catch((err) => console.error("[new lead alert] failed:", describeError(err)));
+    }
 
     res.status(200).json({
       filing_session_id: sessionId,
