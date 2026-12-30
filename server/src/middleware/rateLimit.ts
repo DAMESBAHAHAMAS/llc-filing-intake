@@ -127,6 +127,8 @@ export function funnelRateLimiters() {
     postFilingInterests: createRateLimiter({ name: "post-filing-interests", windowMs: 10 * MINUTE, max: envInt("RATE_LIMIT_POST_FILING_PER_10MIN", 30) }),
     // SS-4 Third-Party Designee e-signature (ST17): one page load and one signature per customer.
     einDesignee: createRateLimiter({ name: "ein-designee", windowMs: 10 * MINUTE, max: envInt("RATE_LIMIT_EIN_DESIGNEE_PER_10MIN", 30) }),
+    // Website visitor events: a few per page (POST /api/events).
+    marketingEvents: createRateLimiter({ name: "events", windowMs: MINUTE, max: envInt("RATE_LIMIT_EVENTS_PER_MIN", 120) }),
     // Cheap reads.
     reads: createRateLimiter({ name: "reads", windowMs: MINUTE, max: envInt("RATE_LIMIT_READS_PER_MIN", 120) }),
   };

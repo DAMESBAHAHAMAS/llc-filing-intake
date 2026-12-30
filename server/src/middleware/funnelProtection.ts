@@ -21,6 +21,7 @@ export function applyFunnelProtection(
   const botCheck = deps.botCheck ?? createTurnstileGuard();
 
   app.use("/api/session/stage", limits.sessionStage);
+  app.use("/api/events", limits.marketingEvents);
   app.use("/api/name-check", limits.nameCheck);
   app.use("/api/checkout/create", limits.checkoutCreate, botCheck);
   app.use("/api/checkout/order", limits.reads);
