@@ -1306,7 +1306,7 @@ Agreements needing answers the interview does not collect (owners and percentage
 **Not changed:** `BANKING_RESOLUTION_ENABLED` stays off, so nothing is generated until Damian switches it on. The six built-in choices (adopted by all members or all managers; default signers; any one signer acting alone; no notary, seal or secretary's certificate; no bank named; general statute references) are part of v1. Version 2 will be a reviewed change that bumps the version constant.
 
 ## 2026-12-30 — Marketing reports read the records, never the browser
-**Prepared for owner approval; nothing is applied or deployed.** `GET /api/reports/marketing` answers the eight dashboard views from two read-only views (`report_orders`, `report_leads`), the visitor steps of 0046, and two tables that stay empty until Google Ads and Google Analytics are connected.
+**Approved by the owner on 30 Dec 2026 and applied the same day (0046, 0047).** `GET /api/reports/marketing` answers the eight dashboard views from two read-only views (`report_orders`, `report_leads`), the visitor steps of 0046, and two tables that stay empty until Google Ads and Google Analytics are connected.
 - Held, collected and refunded money are separate. Revenue is collected minus refunded. A hold is never revenue.
 - Collected money is matched order by order to Stripe's signed `payment_intent.succeeded` notice. On a mismatch the dashboard shows a warning in place of revenue. A notice that never arrived is a mismatch too.
 - An order is a test when its filing is marked `is_test`, its stage starts with `qa`, its Checkout Session is `cs_test_…`, or any of its Stripe notices says `livemode: false`.
