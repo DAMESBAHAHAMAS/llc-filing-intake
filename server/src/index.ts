@@ -5,6 +5,7 @@ import { applyFunnelProtection } from "./middleware/funnelProtection.js";
 import { healthRouter } from "./routes/health.js";
 import { sessionRouter } from "./routes/session.js";
 import { marketingEventsRouter } from "./routes/marketingEvents.js";
+import { reportCors, reportsRouter } from "./routes/reports.js";
 import { checkoutRouter } from "./routes/checkout.js";
 import { stripeWebhookRouter } from "./routes/webhooksStripe.js";
 import { registeredAgentRouter } from "./routes/registeredAgent.js";
@@ -47,6 +48,7 @@ const app = express();
 // carries no Origin header: no header is set and it calls next().
 // Do not reorder: without this, every browser call from the live
 // frontend fails at preflight (the P0 fixed in fee74e2).
+app.use("/api/reports", reportCors);
 app.use(corsMiddleware);
 
 // Stripe webhook signature verification needs the RAW request bytes.
@@ -68,6 +70,7 @@ applyFunnelProtection(app);
 app.use(healthRouter);
 app.use(sessionRouter);
 app.use(marketingEventsRouter);
+app.use(reportsRouter);
 app.use(checkoutRouter);
 app.use(registeredAgentRouter);
 app.use(nameCheckRouter);
