@@ -4,6 +4,7 @@ import { pool } from "../db/pool.js";
 import { describeError } from "../db/describeError.js";
 import { resolveActiveOffers } from "../offers/catalog.js";
 import { createCheckoutSession, StripeApiError } from "../stripe/restClient.js";
+import { sendOpsAlert } from "../ops/alerts.js";
 import { getEinExpressAvailability } from "../ein/capacity.js";
 import { agentLineIssue, coversHouseAgent, dropBundledAgentLine, HOUSE_AGENT_OFFER_CODE, houseAgentLineMissing } from "../offers/houseAgentRule.js";
 import { einLineIssue } from "../offers/einBundleRule.js";
@@ -304,6 +305,9 @@ checkoutRouter.post("/api/checkout/create", async (req, res) => {
         `UPDATE orders SET checkout_status = 'checkout_failed', failure_reason = $2 WHERE order_id = $1`,
         [orderId, reason]
       );
+      // A customer just tried to pay and couldn't: a person needs to know now.
+      // Not awaited, so the customer's answer never waits on the alert.
+      void sendOpsAlert("A customer could not reach payment", `Order ${orderId} (${primaryOffer.offer_code})\n${reason}`).catch(() => undefined);
       res.status(502).json({ error: "checkout session creation failed", order_id: orderId, detail: reason });
     }
   } catch (err) {

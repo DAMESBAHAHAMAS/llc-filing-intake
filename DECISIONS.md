@@ -1304,3 +1304,13 @@ Agreements needing answers the interview does not collect (owners and percentage
 **What changed:** the DRAFT header, banner and watermark are removed from `templates/banking_resolution_*`. The wording is unchanged and is recorded as `BANKING_RESOLUTION_WORDING_VERSION = "banking-resolution-v1-2026-11-27"` (`server/src/pdf/bankingResolutionContext.ts`). Stored copies are saved with `draft = false`, and the download name is `…_Banking_Resolution.pdf`. A test fails if DRAFT text comes back into the templates.
 
 **Not changed:** `BANKING_RESOLUTION_ENABLED` stays off, so nothing is generated until Damian switches it on. The six built-in choices (adopted by all members or all managers; default signers; any one signer acting alone; no notary, seal or secretary's certificate; no bank named; general statute references) are part of v1. Version 2 will be a reviewed change that bumps the version constant.
+
+## 2026-12-30 — Offer Master moves to live-mode Stripe Prices (draft; not applied)
+
+**What changes:** migration 0045 retires each sellable offer's current version and adds a copy that carries its live-mode Stripe Price. Amounts, names, inclusions and offer codes are the same. PREMIUM is left alone, because Finance-Ready is sold as the kickoff hold and its own Price is never sent to Stripe.
+
+**Order of go-live:** create the five missing live Prices, replace the FILL_ markers in 0045, merge, apply 0045, run `npm run verify:prices`. The migration refuses to run while a marker is left.
+
+**Why the standard EIN gets its own Price:** the live EIN product is named "Same-Day EIN Filing Service". The standard service makes no same-day promise, so the customer should not see one on the payment page.
+
+**Also added:** `ops/checkoutPreflight.ts` checks at start and every 6 hours that Stripe accepts every price checkout can send, and a failed checkout now alerts a person. Neither creates a checkout or a charge.
